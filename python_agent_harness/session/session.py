@@ -344,8 +344,9 @@ class Session:
         if self._emit_superseded():
             # A superseded run must not block on a human: it is
             # unwinding, and its prompt would surface inside the NEXT
-            # run's stream.  Same answer as "no handler attached".
-            return True
+            # run's stream.  Answer "no" — a dead run must never act
+            # as if the user consented.
+            return False
         with self._interactive_lock:
             confirm_fn = self.confirm_fn
             if confirm_fn:
