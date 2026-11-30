@@ -1493,16 +1493,37 @@ class TestEmissionFencing(unittest.TestCase):
         """A superseded run must not wait on a human.
 
         Its prompt would surface inside the next run's stream, and the
-        answer the host delivers belongs to that other run — so the
-        dead run gets the same auto-answer as "no handler attached".
+        answer the host delivers belongs to that other run.  confirm()
+        answers "no": a dead run must never act as if the user consented.
         """
         session, seen = self._recording_session()
         session.run_generation = 2
         confirmed = self._emit_on_thread(session, 1, lambda: session.confirm("proceed?"))
         answer = self._emit_on_thread(session, 1, lambda: session.ask_questions([{"q": "?"}]))
-        self.assertTrue(confirmed)  # auto-approve, handler never consulted
+        self.assertFalse(confirmed)  # auto-reject, handler never consulted
         self.assertEqual(answer, "Unanswered")
         self.assertEqual(seen, [], "superseded run must not reach the host's ask/confirm")
+
+    def test_superseded_plan_exit_does_not_switch_mode(self):
+        """Regression: a superseded run's PlanExit must be a no-op."""
+        from python_agent_harness.tools import default_registry
+
+        s = Session(
+            project_dir="/tmp/proj",
+            client=FakeClient([]),
+            model="m",
+            registry=default_registry(),
+        )
+        s.switch_to_plan()
+        s.run_generation = 2
+        s.mark_emit_generation(1)  # this thread now represents a dead run
+        try:
+            result = s.plan_exit()
+            self.assertIn("rejected", result)
+            self.assertTrue(s.plan_mode.is_plan, "superseded run must not switch to build")
+            self.assertEqual(s.pending_user_prompts, [])
+        finally:
+            s.close()
 
     def test_current_interactive_prompts_reach_the_handler(self):
         session, seen = self._recording_session()
