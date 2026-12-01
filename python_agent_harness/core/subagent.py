@@ -29,10 +29,10 @@ def _subagent_system_prompt(session: object) -> str | None:
         return own
     registry = getattr(session, "registry", None)
     tool_instructions = registry.tool_instructions() if registry else None
-    skill_dir = getattr(session, "_skill_dir", None)
+    skill_dirs = getattr(session, "_skill_dirs", None)
     return load_agent_prompt(
         config.DEFAULT_SUBAGENT_PROMPT_FILE,
-        skill_dir=skill_dir,
+        skill_dirs=skill_dirs,
         tool_instructions=tool_instructions,
         excluded_tools=config.SUBAGENT_EXCLUDED_TOOLS,
     )

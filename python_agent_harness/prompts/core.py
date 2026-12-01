@@ -35,7 +35,7 @@ def read_prompt_file(name: str) -> str:
 
     ``name`` is either relative to the packaged prompts directory or an
     absolute path (a custom command configured outside the package, see
-    ``paths.command_path``).
+    ``paths.command_paths``).
     """
     path = Path(os.path.expanduser(name))
     if not path.is_absolute():
@@ -78,20 +78,13 @@ def _parse_skill_frontmatter(skill_file: Path) -> tuple[str, str] | None:
     return None
 
 
-def index_skills(skill_dir: Path | str | None) -> dict[str, tuple[str, str]]:
-    """Index skills by their frontmatter ``name``.
+def _dir_paths(dirs: config.PathsArg) -> list[Path]:
+    """Normalize a directory setting to a list of Paths (see config.as_dirs)."""
+    return [Path(d) for d in config.as_dirs(dirs)]
 
-    Mirrors opencode's skill service: recursively scan *skill_dir* for
-    ``SKILL.md`` files (following symlinks), parse each file's YAML
-    frontmatter, and return a mapping of frontmatter ``name`` to
-    ``(path, description)``.  Files without a frontmatter ``name`` are
-    skipped, so the advertised listing and the lookup index always agree
-    on the same names.  Duplicate names keep the last file in
-    sorted-path order (deterministic, like opencode's overwrite).
-    """
-    if not skill_dir:
-        return {}
-    root = Path(skill_dir)
+
+def _index_one_skill_dir(root: Path) -> dict[str, tuple[str, str]]:
+    """Index the ``SKILL.md`` files under a single *root* directory."""
     if not root.is_dir():
         return {}
     skills: dict[str, tuple[str, str]] = {}
@@ -118,18 +111,41 @@ def index_skills(skill_dir: Path | str | None) -> dict[str, tuple[str, str]]:
     # in sorted-path order wins (deterministic, like opencode's overwrite).
     for path, name, desc in sorted(found):
         skills[name] = (path, desc)
-    return dict(sorted(skills.items()))
+    return skills
 
 
-def discover_skills(skill_dir: Path | str | None) -> str:
-    """Build a skill listing from a skill directory.
+def index_skills(
+    skill_dirs: config.PathsArg,
+) -> dict[str, tuple[str, str]]:
+    """Index skills by their frontmatter ``name``.
+
+    Mirrors opencode's skill service: recursively scan each directory in
+    *skill_dirs* for ``SKILL.md`` files (following symlinks), parse each
+    file's YAML frontmatter, and return a mapping of frontmatter ``name``
+    to ``(path, description)``.  Files without a frontmatter ``name`` are
+    skipped, so the advertised listing and the lookup index always agree
+    on the same names.
+
+    *skill_dirs* may be a single directory or a list of them.  Within one
+    directory duplicate names keep the last file in sorted-path order
+    (deterministic, like opencode's overwrite); across directories the
+    earlier directory wins, so a configured dir shadows a later one.
+    """
+    merged: dict[str, tuple[str, str]] = {}
+    for root in _dir_paths(skill_dirs):
+        merged = {**_index_one_skill_dir(root), **merged}
+    return dict(sorted(merged.items()))
+
+
+def discover_skills(skill_dirs: config.PathsArg) -> str:
+    """Build a skill listing from one or more skill directories.
 
     Recursively indexes ``SKILL.md`` files by their frontmatter
     name/description (same index the Skill tool resolves against).
     Returns a formatted listing string, or the static fallback if no
     skills are found.
     """
-    skills = index_skills(skill_dir)
+    skills = index_skills(skill_dirs)
     if not skills:
         return _SKILLS_FALLBACK
     lines = ["<available-skills>"]
@@ -191,7 +207,7 @@ def assemble_tool_instructions(
 
 def inject_tool_guidance(
     text: str,
-    skill_dir: Path | str | None = None,
+    skill_dirs: config.PathsArg = None,
     tool_instructions: dict[str, str] | None = None,
     excluded_tools: tuple[str, ...] = (),
 ) -> str:
@@ -218,14 +234,14 @@ def inject_tool_guidance(
     # in tool instruction text (e.g. regex examples like \s, \w) as
     # escape sequences.
     text = _TOOL_INSTRUCTIONS_PLACEHOLDER_RE.sub(lambda _: tool_blocks, text)
-    skills_text = discover_skills(skill_dir)
+    skills_text = discover_skills(skill_dirs)
     text = _SKILLS_PLACEHOLDER_RE.sub(lambda _: skills_text, text)
     return text.strip()
 
 
 def load_agent_prompt(
     path: Path | str | None,
-    skill_dir: Path | str | None = None,
+    skill_dirs: config.PathsArg = None,
     tool_instructions: dict[str, str] | None = None,
     excluded_tools: tuple[str, ...] = (),
 ) -> str | None:
@@ -250,7 +266,7 @@ def load_agent_prompt(
     text = strip_frontmatter(text)
     if not text.strip():
         return None
-    text = inject_tool_guidance(text, skill_dir, tool_instructions, excluded_tools)
+    text = inject_tool_guidance(text, skill_dirs, tool_instructions, excluded_tools)
     return text or None
 
 
@@ -332,10 +348,10 @@ def find_agents_md_files(project_dir: str) -> list[str]:
 
 
 def load_context_files(
-    context_dir: Path | str | None,
+    context_dirs: config.PathsArg,
     extra_files: list[str] | None = None,
 ) -> str | None:
-    """Format *extra_files* plus every file in *context_dir* as context.
+    """Format *extra_files* plus every file in *context_dirs* as context.
 
     Returns a string like:
         Request context:
@@ -350,13 +366,14 @@ def load_context_files(
 
     *extra_files* are individual files outside the context directory
     (the project's ``AGENTS.md`` files) and come first, in the order
-    given; the context directory's own files follow, sorted by name.
+    given; the context directories' own files follow, directory by
+    directory in the order given, each sorted by name.
     They are read and rendered identically: an ``In file `path`:``
     header is the only delimiter, and contents are NOT wrapped in a code
     fence (a fence would be closed early by any file containing one).
 
     Unreadable and empty files are skipped, and a file reachable both
-    ways (a *context_dir* that also holds a discovered ``AGENTS.md``) is
+    ways (a *context_dirs* entry that also holds a discovered ``AGENTS.md``) is
     rendered once.  Returns None when there is nothing to inject.
     """
     paths: list[Path] = []
@@ -371,11 +388,11 @@ def load_context_files(
 
     for extra in extra_files or []:
         _add(Path(extra))
-    d = Path(context_dir) if context_dir else None
-    if d and d.is_dir():
-        for child in sorted(d.iterdir()):
-            if child.is_file():
-                _add(child)
+    for d in _dir_paths(context_dirs):
+        if d.is_dir():
+            for child in sorted(d.iterdir()):
+                if child.is_file():
+                    _add(child)
     blocks: list[str] = []
     for path in paths:
         try:
@@ -412,7 +429,7 @@ def assemble_agent_prompt(
     project_dir: str,
     agent_prompt: str | None,
     include_context: bool = True,
-    context_path: str | None = None,
+    context_paths: config.PathsArg = None,
 ) -> str | None:
     """Assemble the effective system prompt for an agent run.
 
@@ -426,7 +443,7 @@ def assemble_agent_prompt(
     included).  This function is NOT used for sub-agents: their system
     prompt is their own prompt file (subagent.md) only, with no context
     files and no task-completion rules (see ``cli.make_session`` and
-    ``subagent._subagent_system_prompt``).  ``context_path`` overrides
+    ``subagent._subagent_system_prompt``).  ``context_paths`` overrides
     the default context directory discovery.
 
     *agent_prompt* is already fully resolved (tool guidance injected and
@@ -437,12 +454,12 @@ def assemble_agent_prompt(
     parts: list[str] = []
     if include_context:
         # lazy import: harness imports this module at call time
-        from ..session.session import find_context_dir
+        from ..session.session import find_context_dirs
 
         # the project's AGENTS.md files are just context files that live
         # outside the context directory — same block format, same section
         context_block = load_context_files(
-            find_context_dir(project_dir, context_path),
+            find_context_dirs(project_dir, context_paths),
             extra_files=find_agents_md_files(project_dir),
         )
         if context_block:
@@ -652,7 +669,7 @@ def compacted_messages(summary: str, prompts: list[str], resume: bool = False) -
 # ---- custom agent discovery -----------------------------------------------
 # Agent prompt files are markdown files (``*.md``) in the bundled
 # ``prompts/agents/`` directory and, when configured, in
-# ``paths.agent_path`` too (configured names override bundled ones).
+# ``paths.agent_paths`` too (configured names override bundled ones).
 # Each file becomes a switchable agent profile
 # available via the ``/agent`` TUI command.  The file's stem (e.g.
 # ``reviewer.md`` → ``reviewer``) is the agent name; an optional YAML
@@ -745,8 +762,10 @@ def _scan_agents_dir(directory: Path) -> dict[str, str]:
     return agents
 
 
-def discover_agents(agents_dir: str | os.PathLike | None = None) -> dict[str, str]:
-    """Discover custom agents from the bundled and the configured directory.
+def discover_agents(
+    agents_dirs: config.PathsArg = None,
+) -> dict[str, str]:
+    """Discover custom agents from the bundled and the configured directories.
 
     Returns a dict mapping agent name → absolute path to the prompt
     file.  Files without a valid name are skipped.  The built-in
@@ -755,13 +774,17 @@ def discover_agents(agents_dir: str | os.PathLike | None = None) -> dict[str, st
     frontmatter) is skipped: the built-in agent always wins.
 
     The bundled ``prompts/agents/`` profiles are always discovered.  When
-    *agents_dir* is set (``paths.agent_path`` in the config file), its
+    *agents_dirs* is set (``paths.agent_paths`` in the config file), its
     files are layered on top: a configured agent overrides a bundled one
-    of the same name.  A missing configured directory contributes
-    nothing.
+    of the same name.  *agents_dirs* may be a single directory or a list;
+    with a list, an earlier directory wins over a later one.  A missing
+    configured directory contributes nothing.
     """
     agents = _scan_agents_dir(AGENTS_DIR)
-    if agents_dir:
-        configured = Path(os.path.abspath(os.path.expanduser(agents_dir)))
-        agents.update(_scan_agents_dir(configured))
+    seen: set[str] = set()
+    for d in config.resolve_dirs(agents_dirs):
+        for name, path in _scan_agents_dir(Path(d)).items():
+            if name not in seen:
+                seen.add(name)
+                agents[name] = path
     return agents

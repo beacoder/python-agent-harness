@@ -160,7 +160,7 @@ class CommandMixin:
         # /plan, /help, ... can be redefined by a .md file.  Nothing else
         # reaches this branch: find_command returns None for a name no
         # file claims and no builtin prompt command backs.
-        if find_command(cmd[1:], self._controller.configured_command_path) is not None:
+        if find_command(cmd[1:], self._controller.configured_command_paths) is not None:
             self._run_slash_command(cmd[1:], arg)
             return False
         if cmd == "/plan":
@@ -199,7 +199,7 @@ class CommandMixin:
             )
             from .input import SLASH_COMMANDS
 
-            configured_dir = self._controller.configured_command_path
+            configured_dir = self._controller.configured_command_paths
             custom_names = {c.name for c in load_custom_commands(configured_dir)}
             builtin_names = [c.lstrip("/") for c in SLASH_COMMANDS]
             # A command file replaces the builtin of the same name, so that
@@ -308,7 +308,7 @@ class CommandMixin:
         different project is given, the session's project dir is
         borrowed for the run (tool cwd) and restored afterwards.
         """
-        cmd = find_command(name, self._controller.configured_command_path)
+        cmd = find_command(name, self._controller.configured_command_paths)
         if cmd is None:
             self.console.print(f"[yellow]unknown command: /{safe_markup(name)}[/yellow]")
             return
@@ -336,7 +336,7 @@ class CommandMixin:
         session = self._controller.session
         prompt = inject_tool_guidance(
             prompt,
-            skill_dir=getattr(session, "_skill_dir", None),
+            skill_dirs=getattr(session, "_skill_dirs", None),
             tool_instructions=(
                 session.registry.tool_instructions()
                 if getattr(session, "registry", None) is not None
@@ -364,7 +364,7 @@ class CommandMixin:
         from ..prompts import assemble_agent_prompt
 
         system = assemble_agent_prompt(
-            cwd, prompt, context_path=self._controller.configured_context_path
+            cwd, prompt, context_paths=self._controller.configured_context_paths
         )
         prev_project = self._controller.project_dir
         if cwd != prev_project:
@@ -841,7 +841,7 @@ class CommandMixin:
         Agent files may be added/removed while the TUI is running;
         this re-scans so new agents show up on the next /agent call.
         """
-        self._discovered_agents = discover_agents(self._controller.configured_agent_path)
+        self._discovered_agents = discover_agents(self._controller.configured_agent_paths)
 
     def _agent_list_names(self) -> list[str]:
         """Names shown by /agent: ``default`` followed by every

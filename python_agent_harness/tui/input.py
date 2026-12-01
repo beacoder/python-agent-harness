@@ -20,6 +20,7 @@ from rich.console import Console
 from rich.text import Text
 
 from ..session import config
+from ..session.config import PathsArg
 from .render import sanitize_terminal
 
 
@@ -84,14 +85,14 @@ SLASH_COMMANDS = [
 ]
 # NOTE: custom commands (/explain, ...) are NOT listed here — they are
 # discovered from the bundled prompts/commands/ directory plus the
-# configured one (paths.command_path) so the completion listing matches
+# configured one (paths.command_paths) so the completion listing matches
 # what is actually runnable, see _custom_slash_commands.
 
 
-def _custom_slash_commands(commands_dir: str | None = None) -> list[str]:
+def _custom_slash_commands(commands_dirs: PathsArg = None) -> list[str]:
     from ..session.commands import load_custom_commands
 
-    return sorted(f"/{c.name}" for c in load_custom_commands(commands_dir))
+    return sorted(f"/{c.name}" for c in load_custom_commands(commands_dirs))
 
 
 def _history_path(project_dir: str | None = None) -> str:
@@ -194,7 +195,7 @@ class SlashCompleter(Completer):
     - A first token starting with ``/`` completes against the known
       slash commands (builtins + custom commands from the bundled
       prompts/commands/ directory and the configured one,
-      ``paths.command_path``); if no command matches, it is treated as
+      ``paths.command_paths``); if no command matches, it is treated as
       an absolute path.
     - After a slash command's space, Tab completes paths relative to
       the session's project dir (absolute and ``~`` paths work too).
@@ -209,13 +210,13 @@ class SlashCompleter(Completer):
     def __init__(
         self,
         get_project_dir: Callable[[], str],
-        get_commands_dir: Callable[[], str | None] | None = None,
+        get_commands_dirs: Callable[[], PathsArg] | None = None,
     ) -> None:
         self.get_project_dir = get_project_dir
-        self.get_commands_dir = get_commands_dir or (lambda: None)
+        self.get_commands_dirs = get_commands_dirs or (lambda: None)
 
     def _slash_commands(self) -> list[str]:
-        return sorted(set(SLASH_COMMANDS + _custom_slash_commands(self.get_commands_dir())))
+        return sorted(set(SLASH_COMMANDS + _custom_slash_commands(self.get_commands_dirs())))
 
     def _complete_paths(self, arg: str) -> Iterable[Completion]:
         expanded = os.path.expanduser(arg)

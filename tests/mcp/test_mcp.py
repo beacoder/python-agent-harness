@@ -434,7 +434,7 @@ class TestLoadMCPConfig(unittest.TestCase):
     def test_config_template_roundtrip(self):
         """`config --init` template must parse, and its example server
         must be disabled (never auto-connected)."""
-        path = self.write_config(config.CONFIG_TEMPLATE.format(path="/tmp/x.json"))
+        path = self.write_config(config.render_config_template("/tmp/x.json"))
         try:
             cfg = config.load_mcp_config(path)
             self.assertIn("example", cfg.servers)

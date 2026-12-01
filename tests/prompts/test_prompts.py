@@ -188,6 +188,38 @@ class TestDiscoverSkills(unittest.TestCase):
             self.assertEqual(len(index), 1)
             self.assertEqual(index["dup-skill"][1], "z-last")
 
+    def test_multiple_skill_dirs_merged(self):
+        """A list of skill dirs contributes every skill."""
+        with (
+            tempfile.TemporaryDirectory() as a,
+            tempfile.TemporaryDirectory() as b,
+        ):
+            for root, name in ((a, "from-a"), (b, "from-b")):
+                sub = Path(root) / name
+                sub.mkdir()
+                (sub / "SKILL.md").write_text(
+                    f"---\nname: {name}\ndescription: d\n---\nbody", encoding="utf-8"
+                )
+            index = index_skills([a, b])
+        self.assertEqual(sorted(index), ["from-a", "from-b"])
+
+    def test_earlier_skill_dir_wins_on_duplicate_name(self):
+        """Across dirs the earlier one wins, so a configured dir shadows a
+        later one (the reverse of the within-dir rule)."""
+        with (
+            tempfile.TemporaryDirectory() as a,
+            tempfile.TemporaryDirectory() as b,
+        ):
+            for root, desc in ((a, "from-a"), (b, "from-b")):
+                sub = Path(root) / "dup"
+                sub.mkdir()
+                (sub / "SKILL.md").write_text(
+                    f"---\nname: dup-skill\ndescription: {desc}\n---\nbody",
+                    encoding="utf-8",
+                )
+            self.assertEqual(index_skills([a, b])["dup-skill"][1], "from-a")
+            self.assertEqual(index_skills([b, a])["dup-skill"][1], "from-b")
+
 
 class TestIndexSkills(unittest.TestCase):
     def test_none_dir_returns_empty(self):
@@ -287,6 +319,26 @@ class TestLoadContextFiles(unittest.TestCase):
         self.assertTrue(block.startswith("Request context:"))
         self.assertIn("In file `", block)
         self.assertIn("# Notes", block)
+
+    def test_multiple_context_dirs_all_rendered_in_order(self):
+        """A list of context dirs contributes every file, dir by dir."""
+        with (
+            tempfile.TemporaryDirectory() as a,
+            tempfile.TemporaryDirectory() as b,
+        ):
+            (Path(a) / "one.md").write_text("FROM A", encoding="utf-8")
+            (Path(b) / "two.md").write_text("FROM B", encoding="utf-8")
+            block = load_context_files([a, b])
+        self.assertIn("FROM A", block)
+        self.assertIn("FROM B", block)
+        self.assertLess(block.index("FROM A"), block.index("FROM B"))
+
+    def test_same_file_in_two_context_dirs_rendered_once(self):
+        """A file reachable through two dirs is not duplicated."""
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / "a.md").write_text("ONCE", encoding="utf-8")
+            block = load_context_files([d, d])
+        self.assertEqual(block.count("ONCE"), 1)
 
     def test_content_not_fenced(self):
         """Context file contents are injected verbatim, without a fence."""
@@ -660,7 +712,7 @@ class TestAssembleToolInstructions(unittest.TestCase):
             path.write_text("You are a test agent.", encoding="utf-8")
             result = load_agent_prompt(
                 path,
-                skill_dir=None,
+                skill_dirs=None,
                 tool_instructions={"Skill": "Skills: {{SKILLS}}"},
             )
         self.assertIsNotNone(result)

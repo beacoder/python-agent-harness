@@ -286,20 +286,14 @@ class TestTuiRun(unittest.TestCase):
             ["q2", "partial answer"],
         )
 
-    def test_clear_bumps_run_generation(self):
-        """/clear replaces the conversation generation: an in-flight worker
-        from a cancelled run must be marked stale, or its salvaged
-        history would resurrect what /clear just wiped."""
-        tui, _ = make_tui()
-        gen = tui.session.run_generation
-        tui._handle_slash("/clear")
-        self.assertEqual(tui.session.run_generation, gen + 1)
-        self.assertEqual(tui.conversation_history, [])
-        self.assertEqual(tui.session.last_messages, [])
-
     def test_clear_resets_all_session_and_tui_state(self):
         """/clear must reset the same state as /new: plan mode, tool diffs,
-        context ratio, auto-save debounce, and all TUI display state."""
+        context ratio, auto-save debounce, and all TUI display state.
+
+        The run_generation bump is what makes an in-flight worker from a
+        cancelled run stale — without it, that worker's salvaged history
+        would resurrect the conversation /clear just wiped.
+        """
         tui, _ = make_tui()
         gen = tui.session.run_generation
         tui.round_start = 3
@@ -307,10 +301,14 @@ class TestTuiRun(unittest.TestCase):
         tui._round_times = [1700000000.0]
         tui.stream_text = "partial"
         tui._run_start = 123.0
+        tui._expanded_tools.add("stale-tool-id")
+        tui._data_event.clear()
         tui.session.context_ratio = 0.9
         tui.session.pending_user_prompts = ["queued"]
         tui.session._last_save_len = 3
         tui.session._last_save_at = 123.0
+        tui.session._save_error = "disk full"
+        tui.session._tool_diffs["call-1"] = "diff"
         tui.session.switch_to_plan()
         self.assertEqual(tui.session.plan_mode.mode.value, "plan")
 
@@ -324,6 +322,8 @@ class TestTuiRun(unittest.TestCase):
         self.assertEqual(tui.session.pending_user_prompts, [])
         self.assertIsNone(tui.session._last_save_at)
         self.assertEqual(tui.session._last_save_len, 0)
+        self.assertIsNone(tui.session._save_error)
+        self.assertEqual(tui.session._tool_diffs, {})
         self.assertEqual(tui.session.plan_mode.mode.value, "build")
         self.assertIsNone(tui.session.registry.get("PlanExit"))
         self.assertEqual(tui.round_start, 0)
@@ -331,7 +331,21 @@ class TestTuiRun(unittest.TestCase):
         self.assertEqual(tui._round_times, [])
         self.assertEqual(tui.stream_text, "")
         self.assertIsNone(tui._run_start)
+        self.assertEqual(tui._expanded_tools, set())
         self.assertTrue(tui._history_dirty)
+        self.assertTrue(tui._data_event.is_set())
+
+    def test_clear_reports_what_it_did(self):
+        """/clear says so, and does not claim a save (it never saves)."""
+        tui, buf = make_tui()
+        before = set(tui.session.store.list_sessions())
+
+        self.assertFalse(tui._handle_slash("/clear"))
+
+        out = buf.getvalue()
+        self.assertIn("Conversation history cleared", out)
+        self.assertNotIn("previous saved:", out)
+        self.assertEqual(set(tui.session.store.list_sessions()), before)
 
     def test_clear_drops_stale_first_message_and_round_times(self):
         """/clear keeps the session file, so the store's per-conversation

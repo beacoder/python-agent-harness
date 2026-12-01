@@ -275,24 +275,24 @@ class TestTuiCommands(unittest.TestCase):
             self.assertIn(s, out)
 
     def test_configured_paths_reach_agent_and_help(self):
-        """paths.agent_path / paths.command_path (threaded through the
-        Session as explicit args, like context_path/skill_path) drive the
+        """paths.agent_paths / paths.command_paths (threaded through the
+        Session as explicit args, like context_paths/skill_paths) drive the
         /agent listing, the /help custom block and Tab completion, layered
         on top of the bundled agents/commands."""
         from python_agent_harness.tui.input import SlashCompleter
 
         with tempfile.TemporaryDirectory() as d:
-            agents_dir = Path(d) / "agents"
+            agents_dirs = Path(d) / "agents"
             cmds_dir = Path(d) / "cmds"
-            agents_dir.mkdir()
+            agents_dirs.mkdir()
             cmds_dir.mkdir()
-            (agents_dir / "external-reviewer.md").write_text(
+            (agents_dirs / "external-reviewer.md").write_text(
                 "---\nname: external-reviewer\n---\nYou are external.\n", encoding="utf-8"
             )
             (cmds_dir / "ext-cmd.md").write_text("Explain ${path}.", encoding="utf-8")
 
             tui, buf = make_tui()
-            tui.session._configured_agent_path = str(agents_dir)
+            tui.session._configured_agent_paths = str(agents_dirs)
             with mock.patch("builtins.input", return_value=""):
                 tui._handle_slash("/agent")
             out = buf.getvalue()
@@ -307,14 +307,14 @@ class TestTuiCommands(unittest.TestCase):
             self.assertTrue(ok, msg)
 
             tui, buf = make_tui()
-            tui.session._configured_command_path = str(cmds_dir)
+            tui.session._configured_command_paths = str(cmds_dir)
             tui._handle_slash("/help")
             help_out = buf.getvalue()
             self.assertIn("/ext-cmd", help_out)
             # bundled commands stay available (merge, not replace)
             self.assertIn("/explain", help_out)
 
-            completer = SlashCompleter(lambda: d, lambda: tui.session._configured_command_path)
+            completer = SlashCompleter(lambda: d, lambda: tui.session._configured_command_paths)
             commands = completer._slash_commands()
             self.assertIn("/ext-cmd", commands)
             self.assertIn("/explain", commands)
@@ -329,7 +329,7 @@ class TestTuiCommands(unittest.TestCase):
             cmds_dir.mkdir()
             (cmds_dir / "review.md").write_text("MY REVIEW PROMPT", encoding="utf-8")
             tui, buf = make_tui()
-            tui.session._configured_command_path = str(cmds_dir)
+            tui.session._configured_command_paths = str(cmds_dir)
             captured = {}
 
             def fake_start(text, system=None, restore=None):
@@ -350,7 +350,7 @@ class TestTuiCommands(unittest.TestCase):
             # ... while the plain /help still reports the override
             (cmds_dir / "help.md").unlink()
             tui, buf = make_tui()
-            tui.session._configured_command_path = str(cmds_dir)
+            tui.session._configured_command_paths = str(cmds_dir)
             tui._handle_slash("/help")
             help_out = buf.getvalue()
         self.assertIn("overrides builtin: review.md", help_out)
@@ -368,13 +368,13 @@ class TestTuiCommands(unittest.TestCase):
             cmds_dir.mkdir()
             (cmds_dir / "exit.md").write_text("shadow exit", encoding="utf-8")
             tui, buf = make_tui()
-            tui.session._configured_command_path = str(cmds_dir)
+            tui.session._configured_command_paths = str(cmds_dir)
             tui._handle_slash("/help")
             help_out = buf.getvalue()
         self.assertIn("ignored (cannot override): exit.md", help_out)
         # /exit still quits
         tui, _ = make_tui()
-        tui.session._configured_command_path = str(cmds_dir)
+        tui.session._configured_command_paths = str(cmds_dir)
         self.assertTrue(tui._handle_slash("/exit"))
 
     # ------------------------------------------------------------------
@@ -464,10 +464,15 @@ class TestTuiCommands(unittest.TestCase):
         tui.round_user_text = "hello agent"
         tui._round_times = [1700000000.0]
         tui.stream_text = "partial"
+        tui._run_start = 123.0
+        tui._expanded_tools.add("stale-tool-id")
+        tui._data_event.clear()
         tui.session.context_ratio = 0.9
         tui.session.pending_user_prompts = ["queued"]
         tui.session._last_save_len = 3
         tui.session._last_save_at = 123.0
+        tui.session._save_error = "disk full"
+        tui.session._tool_diffs["call-1"] = "diff"
         gen = tui.session.run_generation
         before = set(tui.session.store.list_sessions())
 
@@ -493,22 +498,43 @@ class TestTuiCommands(unittest.TestCase):
         self.assertEqual(tui.session.pending_user_prompts, [])
         self.assertIsNone(tui.session._last_save_at)
         self.assertEqual(tui.session._last_save_len, 0)
+        self.assertIsNone(tui.session._save_error)
+        self.assertEqual(tui.session._tool_diffs, {})
         self.assertEqual(tui.round_start, 0)
         self.assertEqual(tui.round_user_text, "")
         self.assertEqual(tui._round_times, [])
         self.assertEqual(tui.stream_text, "")
+        self.assertIsNone(tui._run_start)
+        self.assertEqual(tui._expanded_tools, set())
         self.assertTrue(tui._history_dirty)
+        self.assertTrue(tui._data_event.is_set())
+
+    def test_new_slash_keeps_process_level_resources(self):
+        """/new replaces the conversation, not the process: the client,
+        registry and MCP manager must survive so the session stays usable."""
+        tui, _ = make_tui()
+        client, registry, mcp = tui.session.client, tui.session.registry, tui.session.mcp_manager
+
+        tui._handle_slash("/new")
+
+        self.assertIs(tui.session.client, client)
+        self.assertIs(tui.session.registry, registry)
+        self.assertIs(tui.session.mcp_manager, mcp)
+        self.assertTrue(tui.session.alive)
 
     def test_new_slash_on_empty_session_reports_no_save(self):
-        """With nothing to save, /new still resets and says so plainly."""
+        """With nothing to save, /new still resets, says so plainly, and
+        writes no phantom session file."""
         tui, buf = make_tui()
         tui.session.last_messages = []
         tui.conversation_history = []
+        before = set(tui.session.store.list_sessions())
         self.assertFalse(tui._handle_slash("/new"))
         out = buf.getvalue()
         self.assertIn("new session", out)
         self.assertNotIn("previous saved:", out)
         self.assertNotIn("could NOT be saved", out)
+        self.assertEqual(set(tui.session.store.list_sessions()), before)
 
     def test_new_slash_reports_failed_save(self):
         """A failed save must be reported: the conversation is dropped
@@ -2214,50 +2240,6 @@ class TestSessionCommandSequences(unittest.TestCase):
         self.assertEqual(tui.round_start, 0)
         self.assertTrue(tui._history_dirty)
         self.assertEqual(tui.session.store.file_path, path)
-
-    def test_new_then_clear(self):
-        """/new then /clear on the empty new session: no crash, no
-        phantom save, state stays clean."""
-        tui, _ = make_tui()
-        tui._handle_slash("/new")
-        self.assertIsNone(tui.session.store.file_path)
-
-        tui._handle_slash("/clear")
-        self.assertEqual(tui.session.last_messages, [])
-        self.assertEqual(tui.conversation_history, [])
-        self.assertIsNone(tui.session.store.file_path)
-        self.assertEqual(tui.stream_text, "")
-
-    def test_clear_then_new(self):
-        """/clear then /new: clearing drops the conversation without
-        saving, then /new on the empty session creates nothing."""
-        tui, _ = make_tui()
-        before = set(tui.session.store.list_sessions())
-
-        tui._handle_slash("/clear")
-        self.assertEqual(tui.session.last_messages, [])
-        self.assertEqual(set(tui.session.store.list_sessions()), before)
-
-        tui._handle_slash("/new")
-        self.assertIsNone(tui.session.store.file_path)
-        self.assertEqual(tui.session.last_messages, [])
-        self.assertEqual(set(tui.session.store.list_sessions()), before)
-
-    def test_new_then_new(self):
-        """/new then /new again: the second /new has nothing to save
-        and must not crash or create a phantom file."""
-        tui, _ = make_tui()
-        before = set(tui.session.store.list_sessions())
-
-        tui._handle_slash("/new")
-        saved1 = set(tui.session.store.list_sessions()) - before
-        self.assertEqual(len(saved1), 1)
-
-        tui._handle_slash("/new")
-        saved2 = set(tui.session.store.list_sessions()) - before
-        self.assertEqual(len(saved2), 1)
-        self.assertIsNone(tui.session.store.file_path)
-        self.assertEqual(tui.session.last_messages, [])
 
     def test_restore_then_new(self):
         """/restore then /new: the restored session is saved by /new

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+from collections.abc import Iterable
 from pathlib import Path
 
 from ..mcp.config import MCPConfig
@@ -251,11 +252,15 @@ DEFAULT_LLM: dict = {
     "supports_image_input": False,
 }
 
+# One directory or several; the config file accepts a string or a list.
+PathsArg = str | os.PathLike | Iterable[str | os.PathLike] | None
+
+# Each value is a tuple of absolute directories; empty = unset.
 DEFAULT_PATHS: dict = {
-    "context_path": None,
-    "skill_path": None,
-    "agent_path": None,
-    "command_path": None,
+    "context_paths": (),
+    "skill_paths": (),
+    "agent_paths": (),
+    "command_paths": (),
 }
 
 # Sub-agent LLM overrides: every key defaults to None, meaning "inherit
@@ -273,104 +278,20 @@ DEFAULT_SUBAGENT_LLM: dict = {
     "supports_image_input": None,
 }
 
-CONFIG_TEMPLATE = """\
-{{
-  "_comment": "python-agent-harness configuration. Location: {path}. Precedence: code defaults < this file < OPENAI_* / OPENAI_SUBAGENT_* environment variables.",
-  "llm": {{
-    "base_url": "https://api.deepseek.com/v1",
-    "model": "deepseek-chat",
-    "reasoning_effort": "medium",
-    "stream": true,
-    "supports_image_input": false
-  }},
-  "models": {{
-    "_comment": "Named LLM profiles for /model switching. Each entry is a full set of LLM settings (base_url, api_key, model, etc.). Use /model in the TUI to switch at runtime.",
-    "deepseek": {{
-      "base_url": "https://api.deepseek.com/v1",
-      "model": "deepseek-chat"
-    }},
-    "openai": {{
-      "base_url": "https://api.openai.com/v1",
-      "model": "gpt-5-mini"
-    }}
-  }},
-  "context_windows": {{
-    "_comment": "Optional per-model context-window overrides (tokens). Keys are model names or substrings (e.g. deepseek-v4 = 1000000); matched in file order, first match wins. Overrides the built-in CONTEXT_WINDOWS table in config.py. Remove this section to use the built-in table.",
-    "deepseek-v4": 1000000
-  }},
-  "supervision": {{
-    "_comment": "Completion supervision: how many times the harness nudges the model back to work when it stops with a terminal answer. The budget is PER TOOL ROUND (it resets on every tool round), so the effective cap is max_nudges x tool rounds. Default 1 suits a model that rarely stops early; raise it for a weaker model, or set 0 to disable. Each nudge costs one extra LLM round.",
-    "max_nudges": 1
-  }},
-  "subagent_llm": {{
-    "_comment": "Optional overrides for sub-agent (Agent tool) requests, e.g. a cheaper model. Every key is optional; unset keys inherit the main llm settings above. Set 'profile' to a name from the 'models' section to reuse a model profile (profile settings win over explicit keys below).",
-    "profile": null,
-    "base_url": null,
-    "api_key": null,
-    "model": null,
-    "temperature": null,
-    "max_tokens": null,
-    "timeout": null,
-    "reasoning_effort": null,
-    "stream": null,
-    "supports_image_input": null
-  }},
-  "headless": {{
-    "_comment": "Optional server-side limits for unattended `headless` runs: 'max_rounds' caps LLM rounds (opt-in round budget) and 'timeout' caps wall-clock seconds. CLI --max-rounds/--timeout override these per call; values <= 0 or null disable. Unset = unlimited (interactive behavior).",
-    "max_rounds": null,
-    "timeout": null
-  }},
-  "serve": {{
-    "_comment": "Optional per-run limits for the resident `serve` protocol, applied to EACH submit (the process is resident, so every run gets a fresh budget). Same keys as 'headless': 'max_rounds' caps LLM rounds, 'timeout' caps wall-clock seconds. Enforced in-process so a driving host cannot raise its own ceiling; a tripped budget ends the run with a normal result line carrying errors[].code = 'budget' or 'timeout' plus token usage. CLI --max-rounds/--timeout override these; values <= 0 or null disable. Unset = unlimited.",
-    "max_rounds": null,
-    "timeout": null
-  }},
-  "default_agent": null,
-  "bash": {{
-    "_comment": "Secret-looking environment variables (names matching *API_KEY*, *SECRET*, *TOKEN, *PASSWORD*, ... see BASH_ENV_SECRET_PATTERNS in config.py) are removed from Bash commands' environment so `printenv` cannot leak them to the model (variables holding an existing file path are kept). List variable names here to pass specific ones through anyway, e.g. [\\"GH_TOKEN\\"] for `gh`.",
-    "env_passthrough": []
-  }},
-  "paths": {{
-    "_comment": "Optional overrides for context files, skills, custom agents, and custom commands. Absolute paths or ~ expansion supported. context_path/skill_path replace the project-local default; agent_path/command_path are merged on top of the bundled prompts/ directories, where a same-named configured file wins.",
-    "context_path": null,
-    "skill_path": null,
-    "agent_path": null,
-    "command_path": null
-  }},
-  "hooks": {{
-    "_comment": "Optional shell-command hooks (see README 'Hooks'). Events: tool.before, tool.after, agent.start, agent.end; each a list of {{command, matcher?, timeout?, fail_closed?, env_passthrough?}}. A command runs via /bin/sh -c in the project dir with the event as JSON on stdin. Exit 2 = tool.before: block the call (stderr = reason); tool.after: stderr is feedback appended to the result. agent.start: stdout (exit 0) is context for the turn. agent.end: notification. The payload is model-written (untrusted): never eval it. Secret-looking env vars are removed unless listed in env_passthrough. Keys starting with _ are ignored: copy entries from _examples to enable them.",
-    "_examples": {{
-      "tool.before": [
-        {{"matcher": "Bash", "command": "~/bin/pah-guard.sh", "timeout": 10, "fail_closed": true}}
-      ],
-      "tool.after": [
-        {{"matcher": "Edit|Write", "command": "ruff check -q . >&2 || exit 2"}}
-      ],
-      "agent.start": [
-        {{"command": "git status --short"}}
-      ],
-      "agent.end": [
-        {{"command": "notify-send 'python-agent-harness: run finished'"}}
-      ]
-    }}
-  }},
-  "mcp": {{
-    "_comment": "Optional MCP servers (requires: pip install -e '.[mcp]'). Each server's tools become agent tools named mcp__<server>__<tool>. Transports: stdio (spawn command+args, pass through env var names), streamable-http / sse (connect to url, optional headers). 'parallel: true' marks read-only servers whose tools may run concurrently; default is serial. 'timeout' bounds connects, discovery and calls (seconds).",
-    "servers": {{
-      "example": {{
-        "_comment": "Example only — enabled: false keeps it from connecting. Set enabled: true and adjust command/args.",
-        "transport": "stdio",
-        "command": "npx",
-        "args": ["-y", "@modelcontextprotocol/server-filesystem", "/tmp"],
-        "env": [],
-        "parallel": false,
-        "timeout": null,
-        "enabled": false
-      }}
-    }}
-  }}
-}}
-"""
+CONFIG_TEMPLATE_FILE = Path(__file__).parent / "config_template.json"
+CONFIG_PATH_PLACEHOLDER = "__CONFIG_PATH__"
+
+
+def render_config_template(path: str | os.PathLike) -> str:
+    """Render the ``config --init`` template for *path*.
+
+    Read on demand, not at import: a missing data file must not make the
+    whole package unimportable — only ``config --init`` needs it.
+    """
+    template = CONFIG_TEMPLATE_FILE.read_text(encoding="utf-8")
+    escaped = json.dumps(str(path))[1:-1]
+    return template.replace(CONFIG_PATH_PLACEHOLDER, escaped)
+
 
 _ENV_OVERRIDES = {
     "base_url": "OPENAI_BASE_URL",
@@ -435,7 +356,7 @@ def _object_section(data: dict, key: str, path: str | os.PathLike | None = None)
 def load_llm_config(path: str | os.PathLike | None = None) -> dict:
     """Resolve LLM settings: code defaults < config file < environment.
 
-    The config file is JSON with an ``llm`` object (see `CONFIG_TEMPLATE`).
+    The config file is JSON with an ``llm`` object (see ``config_template.json``).
     Environment variables still win if set, so existing setups keep working.
     """
     settings = dict(DEFAULT_LLM)
@@ -620,13 +541,86 @@ def load_serve_limits(path: str | os.PathLike | None = None) -> tuple[int | None
     return _load_limits("serve", path)
 
 
+def expand_paths(value: object) -> tuple[str, ...]:
+    """Normalize a ``paths.*`` config value to a tuple of absolute dirs.
+
+    Accepts a single string or a list of strings (``~`` expanded, relative
+    paths resolved against the cwd).  Blank entries and non-string items
+    are dropped, so a malformed value degrades to "unset" rather than
+    raising.  Order is preserved: earlier directories win where the
+    consumer layers them.
+    """
+    if isinstance(value, str):
+        items: list[object] = [value]
+    elif isinstance(value, (list, tuple)):
+        items = list(value)
+    else:
+        return ()
+    return tuple(
+        os.path.abspath(os.path.expanduser(item.strip()))
+        for item in items
+        if isinstance(item, str) and item.strip()
+    )
+
+
+def as_dirs(value: PathsArg) -> list[str]:
+    """Normalize a path setting to a list of directories.
+
+    The runtime counterpart of ``expand_paths``: accepts a single path or
+    any iterable of paths, so a ``paths.*`` value can be passed straight
+    through whether the config file gave a string or a list.  No
+    expansion or absolutization — callers that need it use
+    ``resolve_dirs``.
+    """
+    if not value:
+        return []
+    if isinstance(value, (str, os.PathLike)):
+        return [os.fspath(value)]
+    return [os.fspath(p) for p in value if p]
+
+
+def resolve_dirs(value: PathsArg) -> list[str]:
+    """``as_dirs`` plus ``~`` expansion and absolutization (relative to the cwd)."""
+    return [os.path.abspath(os.path.expanduser(d)) for d in as_dirs(value)]
+
+
+# Pre-list key names: no longer read, only reported (see legacy_paths_warnings).
+LEGACY_PATHS_KEYS = {
+    "context_path": "context_paths",
+    "skill_path": "skill_paths",
+    "agent_path": "agent_paths",
+    "command_path": "command_paths",
+}
+
+
+def legacy_paths_warnings(path: str | os.PathLike | None = None) -> list[str]:
+    """Warnings for ``paths.*`` keys still using a pre-list name.
+
+    Only non-null values are reported: a null legacy key (as written by an
+    older ``config --init``) has no effect either way.
+    """
+    try:
+        data = _read_config(path)
+    except ValueError:
+        return []
+    paths = data.get("paths")
+    if not isinstance(paths, dict):
+        return []
+    return [
+        f"paths.{old} is no longer supported and is ignored; rename it to paths.{new}"
+        for old, new in LEGACY_PATHS_KEYS.items()
+        if paths.get(old) is not None
+    ]
+
+
 def load_paths_config(path: str | os.PathLike | None = None) -> dict:
     """Load paths settings from the config file.
 
-    Returns a dict with ``context_path``, ``skill_path``, ``agent_path``,
-    and ``command_path`` keys. Values are expanded (~ → home) and resolved
-    to absolute paths when set; None means "use default discovery logic"
-    (for ``agent_path``/``command_path``: the bundled ``prompts/``
+    Returns a dict with ``context_paths``, ``skill_paths``, ``agent_paths``,
+    and ``command_paths`` keys, each a tuple of absolute directories (empty
+    when unset).  A value may be a single string or a list of strings; see
+    ``expand_paths``.  An empty tuple means "use default discovery logic"
+    (for ``agent_paths``/``command_paths``: the bundled ``prompts/``
     directories only, since those are merged rather than replaced).
     """
     settings = dict(DEFAULT_PATHS)
@@ -637,10 +631,8 @@ def load_paths_config(path: str | os.PathLike | None = None) -> dict:
     paths = data.get("paths") or {}
     if not isinstance(paths, dict):
         return settings
-    for key in ("context_path", "skill_path", "agent_path", "command_path"):
-        val = paths.get(key)
-        if isinstance(val, str) and val.strip():
-            settings[key] = os.path.abspath(os.path.expanduser(val.strip()))
+    for key in ("context_paths", "skill_paths", "agent_paths", "command_paths"):
+        settings[key] = expand_paths(paths.get(key))
     return settings
 
 

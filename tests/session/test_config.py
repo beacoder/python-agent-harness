@@ -6,6 +6,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))  # repo root
 
@@ -157,60 +158,109 @@ class TestConfigFile(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             p = Path(d) / "config.json"
             p.write_text(
-                '{"paths": {"context_path": "~/ctx", "skill_path": "rel/skills"}}',
+                '{"paths": {"context_paths": "~/ctx", "skill_paths": "rel/skills"}}',
                 encoding="utf-8",
             )
             settings = config.load_paths_config(p)
             self.assertEqual(
-                settings["context_path"],
-                os.path.abspath(os.path.expanduser("~/ctx")),
+                settings["context_paths"],
+                (os.path.abspath(os.path.expanduser("~/ctx")),),
             )
-            self.assertEqual(settings["skill_path"], os.path.abspath("rel/skills"))
+            self.assertEqual(settings["skill_paths"], (os.path.abspath("rel/skills"),))
 
     def test_paths_settings_include_agent_and_command_dirs(self):
-        """paths.agent_path / paths.command_path are expanded like the other
-        path settings and default to None (bundled dirs only)."""
+        """paths.agent_paths / paths.command_paths are expanded like the other
+        path settings and default to empty (bundled dirs only)."""
         with tempfile.TemporaryDirectory() as d:
             p = Path(d) / "config.json"
             p.write_text(
-                '{"paths": {"agent_path": "~/agents", "command_path": "rel/cmds"}}',
+                '{"paths": {"agent_paths": "~/agents", "command_paths": "rel/cmds"}}',
                 encoding="utf-8",
             )
             settings = config.load_paths_config(p)
             self.assertEqual(
-                settings["agent_path"],
-                os.path.abspath(os.path.expanduser("~/agents")),
+                settings["agent_paths"],
+                (os.path.abspath(os.path.expanduser("~/agents")),),
             )
-            self.assertEqual(settings["command_path"], os.path.abspath("rel/cmds"))
-            self.assertIsNone(config.DEFAULT_PATHS["agent_path"])
-            self.assertIsNone(config.DEFAULT_PATHS["command_path"])
+            self.assertEqual(settings["command_paths"], (os.path.abspath("rel/cmds"),))
+            self.assertEqual(config.DEFAULT_PATHS["agent_paths"], ())
+            self.assertEqual(config.DEFAULT_PATHS["command_paths"], ())
 
-    def test_paths_empty_values_stay_none(self):
+    def test_paths_accepts_a_list_of_dirs(self):
+        """A list value yields every directory, in order, expanded."""
         with tempfile.TemporaryDirectory() as d:
             p = Path(d) / "config.json"
-            p.write_text('{"paths": {"context_path": "   ", "skill_path": null}}', encoding="utf-8")
+            p.write_text(
+                '{"paths": {"skill_paths": ["~/a", "rel/b", "  ", 7, null]}}',
+                encoding="utf-8",
+            )
             settings = config.load_paths_config(p)
-            self.assertIsNone(settings["context_path"])
-            self.assertIsNone(settings["skill_path"])
+            self.assertEqual(
+                settings["skill_paths"],
+                (os.path.abspath(os.path.expanduser("~/a")), os.path.abspath("rel/b")),
+            )
+
+    def test_paths_empty_values_stay_unset(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "config.json"
+            p.write_text(
+                '{"paths": {"context_paths": "   ", "skill_paths": null, "agent_paths": []}}',
+                encoding="utf-8",
+            )
+            settings = config.load_paths_config(p)
+            self.assertEqual(settings["context_paths"], ())
+            self.assertEqual(settings["skill_paths"], ())
+            self.assertEqual(settings["agent_paths"], ())
+
+    def test_legacy_paths_keys_ignored_and_warned(self):
+        """Pre-list key names are not read, but every non-null one is reported."""
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "config.json"
+            p.write_text(
+                '{"paths": {"context_path": "~/ctx", "skill_path": null,'
+                ' "command_path": ["a"], "command_paths": "b"}}',
+                encoding="utf-8",
+            )
+            self.assertEqual(config.load_paths_config(p)["context_paths"], ())
+            warnings = config.legacy_paths_warnings(p)
+        self.assertEqual(len(warnings), 2)
+        self.assertIn("paths.context_path is no longer supported", warnings[0])
+        self.assertIn("rename it to paths.context_paths", warnings[0])
+        self.assertIn("paths.command_path ", warnings[1])
+
+    def test_legacy_paths_warnings_tolerate_bad_files(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "config.json"
+            self.assertEqual(config.legacy_paths_warnings(p), [])  # missing
+            p.write_text("{not json", encoding="utf-8")
+            self.assertEqual(config.legacy_paths_warnings(p), [])
+            p.write_text('{"paths": ["x"]}', encoding="utf-8")
+            self.assertEqual(config.legacy_paths_warnings(p), [])
+
+    def test_resolve_dirs_expands_and_absolutizes(self):
+        self.assertEqual(
+            config.resolve_dirs(["~/a", Path("rel/b")]),
+            [os.path.abspath(os.path.expanduser("~/a")), os.path.abspath("rel/b")],
+        )
+        self.assertEqual(config.resolve_dirs(None), [])
 
     def test_template_contains_llm(self):
-        self.assertIn('"llm"', config.CONFIG_TEMPLATE)
-        self.assertIn("base_url", config.CONFIG_TEMPLATE)
-        self.assertIn("reasoning_effort", config.CONFIG_TEMPLATE)
-        self.assertIn('"stream"', config.CONFIG_TEMPLATE)
-        self.assertIn('"subagent_llm"', config.CONFIG_TEMPLATE)
-        self.assertIn('"context_windows"', config.CONFIG_TEMPLATE)
+        self.assertIn('"llm"', config.render_config_template("/tmp/x.json"))
+        self.assertIn("base_url", config.render_config_template("/tmp/x.json"))
+        self.assertIn("reasoning_effort", config.render_config_template("/tmp/x.json"))
+        self.assertIn('"stream"', config.render_config_template("/tmp/x.json"))
+        self.assertIn('"subagent_llm"', config.render_config_template("/tmp/x.json"))
+        self.assertIn('"context_windows"', config.render_config_template("/tmp/x.json"))
 
     def test_template_renders_to_valid_json(self):
         """`config --init` must emit a parseable file.
 
-        The template is a ``str.format`` string, so every literal brace
-        is doubled.  Adding a section with a single brace would still
-        pass the substring assertions above while producing a config
-        file nobody can load — so parse it, and check the sections are
-        objects with the shape the loaders expect.
+        Adding a section with a stray brace would still pass the
+        substring assertions above while producing a config file nobody
+        can load — so parse it, and check the sections are objects with
+        the shape the loaders expect.
         """
-        rendered = config.CONFIG_TEMPLATE.format(path="/tmp/x.json")
+        rendered = config.render_config_template("/tmp/x.json")
         data = json.loads(rendered)
         self.assertIsInstance(data, dict)
         for section in ("llm", "headless", "serve", "mcp", "paths"):
@@ -221,6 +271,34 @@ class TestConfigFile(unittest.TestCase):
         for section in ("headless", "serve"):
             self.assertIsNone(data[section]["max_rounds"])
             self.assertIsNone(data[section]["timeout"])
+
+    def test_template_paths_examples_are_inert(self):
+        """The paths samples live under _examples: a fresh template keeps
+        default discovery and raises no legacy-key warnings, while each
+        sample stays a valid value once copied over."""
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "config.json"
+            p.write_text(config.render_config_template(p), encoding="utf-8")
+            self.assertEqual(config.load_paths_config(p), config.DEFAULT_PATHS)
+            self.assertEqual(config.legacy_paths_warnings(p), [])
+            examples = json.loads(p.read_text(encoding="utf-8"))["paths"]["_examples"]
+        self.assertEqual(set(examples), set(config.DEFAULT_PATHS))
+        for value in examples.values():
+            self.assertTrue(config.expand_paths(value))
+
+    def test_template_path_is_json_escaped(self):
+        """A Windows-style path must not break the emitted JSON."""
+        data = json.loads(config.render_config_template(r"C:\Users\x\config.json"))
+        self.assertIn(r"C:\Users\x\config.json", data["_comment"])
+
+    def test_missing_template_file_does_not_break_import(self):
+        """The template is read on demand: a missing data file must only
+        break `config --init`, not every import of the package."""
+        with (
+            mock.patch.object(config, "CONFIG_TEMPLATE_FILE", Path("/nonexistent/tpl.json")),
+            self.assertRaises(OSError),
+        ):
+            config.render_config_template("/tmp/x.json")
 
 
 class TestContextWindowsConfig(unittest.TestCase):
@@ -753,7 +831,7 @@ class TestHeadlessLimitsConfig(unittest.TestCase):
             config.load_headless_limits(path)
 
     def test_template_documents_section(self):
-        self.assertIn('"headless"', config.CONFIG_TEMPLATE)
+        self.assertIn('"headless"', config.render_config_template("/tmp/x.json"))
 
 
 class TestServeLimitsConfig(unittest.TestCase):
@@ -829,7 +907,7 @@ class TestServeLimitsConfig(unittest.TestCase):
         self.assertEqual(config.load_headless_limits(path), (None, None))
 
     def test_template_documents_section(self):
-        self.assertIn('"serve"', config.CONFIG_TEMPLATE)
+        self.assertIn('"serve"', config.render_config_template("/tmp/x.json"))
 
 
 class TestNonObjectSections(unittest.TestCase):

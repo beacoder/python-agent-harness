@@ -65,7 +65,7 @@ class TestDiscoverAgents(unittest.TestCase):
             self.assertEqual(discover_agents(), {})
 
     def test_configured_agents_dir_merges_over_bundled(self):
-        """paths.agent_path (passed as ``agents_dir``) is layered on top of
+        """paths.agent_paths (passed as ``agents_dirs``) is layered on top of
         the bundled prompts/agents/ directory: new agents are added and
         same-named configured agents override the bundled ones."""
         with (
@@ -93,6 +93,25 @@ class TestDiscoverAgents(unittest.TestCase):
 
     def test_missing_configured_agents_dir_contributes_nothing(self):
         self.assertEqual(discover_agents("/nonexistent/agents"), discover_agents())
+
+    def test_multiple_configured_agents_dirs_merged(self):
+        """A list of agent dirs contributes every profile; an earlier dir
+        wins over a later one for the same name."""
+        with (
+            tempfile.TemporaryDirectory() as a,
+            tempfile.TemporaryDirectory() as b,
+        ):
+            (Path(a) / "only-a.md").write_text("A", encoding="utf-8")
+            (Path(b) / "only-b.md").write_text("B", encoding="utf-8")
+            (Path(a) / "shared.md").write_text("FROM A", encoding="utf-8")
+            (Path(b) / "shared.md").write_text("FROM B", encoding="utf-8")
+            agents = discover_agents([a, b])
+            self.assertIn("only-a", agents)
+            self.assertIn("only-b", agents)
+            self.assertTrue(Path(agents["shared"]).is_relative_to(Path(a).resolve()))
+            self.assertTrue(
+                Path(discover_agents([b, a])["shared"]).is_relative_to(Path(b).resolve())
+            )
 
     def test_reserved_default_name_skipped(self):
         """A file claiming the reserved name ``default`` is not discovered:

@@ -34,7 +34,7 @@ class TestTaskCompletionRules(unittest.TestCase):
             ctx.mkdir()
             (ctx / "general-rules.md").write_text("GENERAL CONTEXT", encoding="utf-8")
             with mock.patch(
-                "python_agent_harness.session.session.find_context_dir",
+                "python_agent_harness.session.session.find_context_dirs",
                 return_value=str(ctx),
             ):
                 prompt = assemble_agent_prompt(d, "ACTUAL AGENT PROMPT")

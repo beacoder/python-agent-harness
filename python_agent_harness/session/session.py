@@ -37,36 +37,38 @@ if TYPE_CHECKING:
     from ..tools.base import ToolRuntime
 
 
-def find_skill_dir(project_dir: str, configured: str | None = None) -> str | None:
-    """Locate the skill directory.
+def find_skill_dirs(project_dir: str, configured: config.PathsArg = None) -> list[str]:
+    """Locate the skill directories, in search order.
 
-    If *configured* is set (``paths.skill_path`` in the config file), use
-    it directly.  Otherwise fall back to the project's own ``skills/``
-    directory.  Any other location must be configured explicitly — no
-    path outside the project is discovered implicitly.
+    Every existing directory in *configured* (``paths.skill_paths`` in the
+    config file) is used, in the order given.  When none of them exists,
+    fall back to the project's own ``skills/`` directory.  Any other
+    location must be configured explicitly — no path outside the project
+    is discovered implicitly.  Configured entries are ``~``-expanded and
+    made absolute, like the agent/command directories.
     """
-    if configured and os.path.isdir(configured):
-        return configured
+    dirs = [d for d in config.resolve_dirs(configured) if os.path.isdir(d)]
+    if dirs:
+        return dirs
     cand = os.path.join(project_dir, "skills")
-    if os.path.isdir(cand):
-        return cand
-    return None
+    return [cand] if os.path.isdir(cand) else []
 
 
-def find_context_dir(project_dir: str, configured: str | None = None) -> str | None:
-    """Locate the context directory.
+def find_context_dirs(project_dir: str, configured: config.PathsArg = None) -> list[str]:
+    """Locate the context directories, in search order.
 
-    If *configured* is set (``paths.context_path`` in the config file),
-    use it directly.  Otherwise fall back to the project's own
-    ``contexts/`` directory.  Any other location must be configured
-    explicitly — no path outside the project is discovered implicitly.
+    Every existing directory in *configured* (``paths.context_paths`` in
+    the config file) is used, in the order given.  When none of them
+    exists, fall back to the project's own ``contexts/`` directory.  Any
+    other location must be configured explicitly — no path outside the
+    project is discovered implicitly.  Configured entries are
+    ``~``-expanded and made absolute, like the agent/command directories.
     """
-    if configured and os.path.isdir(configured):
-        return configured
+    dirs = [d for d in config.resolve_dirs(configured) if os.path.isdir(d)]
+    if dirs:
+        return dirs
     cand = os.path.join(project_dir, "contexts")
-    if os.path.isdir(cand):
-        return cand
-    return None
+    return [cand] if os.path.isdir(cand) else []
 
 
 class Session:
@@ -92,10 +94,10 @@ class Session:
         subagent_supports_image_input: bool | None = None,
         tool_names: list[str] | None = None,
         registry: Registry | None = None,
-        context_path: str | None = None,
-        skill_path: str | None = None,
-        agent_path: str | None = None,
-        command_path: str | None = None,
+        context_paths: config.PathsArg = None,
+        skill_paths: config.PathsArg = None,
+        agent_paths: config.PathsArg = None,
+        command_paths: config.PathsArg = None,
         mcp: MCPConfig | None = None,
         mcp_manager: MCPManager | None = None,
         model_profiles: dict[str, dict] | None = None,
@@ -115,13 +117,12 @@ class Session:
         self.supports_image_input = supports_image_input
         self.tools_enabled = True
         self.alive = True
-        self._configured_context_path = context_path
-        self._configured_skill_path = skill_path
-        # Custom agent / command directories (paths.agent_path and
-        # paths.command_path in the config file); None = the bundled
-        # prompts/agents and prompts/commands directories.
-        self._configured_agent_path = agent_path
-        self._configured_command_path = command_path
+        # Materialized once: these are re-read on every /agent, /help and
+        # completion, so a one-shot iterable must not be stored as given.
+        self._configured_context_paths = tuple(config.as_dirs(context_paths))
+        self._configured_skill_paths = tuple(config.as_dirs(skill_paths))
+        self._configured_agent_paths = tuple(config.as_dirs(agent_paths))
+        self._configured_command_paths = tuple(config.as_dirs(command_paths))
         # Config file path (None = default resolution) — /model re-reads
         # the ``models`` section from it on every invocation
         self.config_path = config_path
@@ -248,10 +249,9 @@ class Session:
         # reads it for the result line.  ``_lock`` serializes updates
         # from concurrent sub-agent loops.
         self.usage_totals: dict = {"input": 0, "output": 0, "rounds": 0, "_lock": threading.Lock()}
-        self._skill_dir = self._find_skill_dir()
-        # (skill_dir, index) cache: rebuilt whenever the resolved skill
-        # directory changes (tests swap _skill_dir after construction)
-        self._skill_index_cache: tuple[str | None, dict[str, tuple[str, str]]] | None = None
+        self._skill_dirs: list[str] = self._find_skill_dirs()
+        # (skill_dirs, index) cache, rebuilt when _skill_dirs changes
+        self._skill_index_cache: tuple[tuple[str, ...], dict[str, tuple[str, str]]] | None = None
 
         # TUI hooks (overridden by the UI)
         self.on_delta: Callable[[str], None] | None = None
@@ -579,7 +579,7 @@ class Session:
         names never matter and path-traversal inputs are inert (lookup
         is a plain dict hit against scanned paths only).
         """
-        if not self._skill_dir:
+        if not self._skill_dirs:
             return None
         index = self._skill_index()
         hit = index.get(name)
@@ -593,15 +593,15 @@ class Session:
         lazy cache build simultaneously — the lock ensures only one
         thread scans the filesystem and writes the cache tuple.
         """
-        key = self._skill_dir
+        key = tuple(self._skill_dirs)
         if self._skill_index_cache is None or self._skill_index_cache[0] != key:
             with self._skill_index_lock:
                 if self._skill_index_cache is None or self._skill_index_cache[0] != key:
                     self._skill_index_cache = (key, index_skills(key))
         return self._skill_index_cache[1]
 
-    def _find_skill_dir(self) -> str | None:
-        return find_skill_dir(self.project_dir, self._configured_skill_path)
+    def _find_skill_dirs(self) -> list[str]:
+        return find_skill_dirs(self.project_dir, self._configured_skill_paths)
 
     def run_subagent(self, description: str, prompt: str) -> str:
         """Run a delegated sub-agent task.
@@ -1048,7 +1048,7 @@ class Session:
 
         Agent prompt files are discovered from the bundled
         ``prompts/agents/`` directory plus the configured agents directory
-        (``paths.agent_path``, whose files override bundled names); see
+        (``paths.agent_paths``, whose files override bundled names); see
         ``python_agent_harness.prompts.discover_agents``.
         The pseudo-name ``default`` restores the original system prompt
         saved at session construction.  Returns (success, message).
@@ -1060,7 +1060,7 @@ class Session:
             self._agent_excluded_tools = ()
             return True, "switched to default agent"
 
-        agents = discover_agents(self._configured_agent_path)
+        agents = discover_agents(self._configured_agent_paths)
         prompt_file = agents.get(name)
         if prompt_file is None:
             available = ", ".join(sorted([RESERVED_AGENT_NAME, *agents.keys()]))
@@ -1071,7 +1071,7 @@ class Session:
         tool_instructions = self.registry.tool_instructions()
         agent_prompt = load_agent_prompt(
             prompt_file,
-            skill_dir=self._skill_dir,
+            skill_dirs=self._skill_dirs,
             tool_instructions=tool_instructions,
             excluded_tools=new_exclusions,
         )
@@ -1080,7 +1080,7 @@ class Session:
         self.system_prompt = assemble_agent_prompt(
             self.project_dir,
             agent_prompt,
-            context_path=self._configured_context_path,
+            context_paths=self._configured_context_paths,
         )
         self.store.system_prompt = self.system_prompt
         self.store.agent = name

@@ -93,7 +93,7 @@ class Tui(RenderMixin, InputMixin, CommandMixin):
         self._run_start: float | None = None
         # Discovered agent profiles (name -> prompt file path) from the
         # bundled prompts/agents/ directory plus the configured one
-        # (paths.agent_path, configured names win); refreshed on each
+        # (paths.agent_paths, configured names win); refreshed on each
         # /agent call so files added at runtime are picked up.
         self._discovered_agents: dict[str, str] = {}
         # Tool calls the user expanded by clicking their ▶ row: their
@@ -113,7 +113,7 @@ class Tui(RenderMixin, InputMixin, CommandMixin):
             FileHistory(_history_path(str(self._controller.project_dir))),
             SlashCompleter(
                 lambda: str(self._controller.project_dir),
-                lambda: self._controller.configured_command_path,
+                lambda: self._controller.configured_command_paths,
             ),
         )
 

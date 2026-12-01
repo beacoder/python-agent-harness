@@ -15,8 +15,8 @@ from python_agent_harness.core.models import Message, Usage
 from python_agent_harness.session import config
 from python_agent_harness.session.session import (
     Session,
-    find_context_dir,
-    find_skill_dir,
+    find_context_dirs,
+    find_skill_dirs,
 )
 from tests.support import (
     plan_cleanup,  # noqa: F401,E402  (side-effect: auto-remove /tmp plan dirs)
@@ -26,53 +26,92 @@ from tests.support.agent_test_utils import FakeClient, RecordingSession
 
 
 class TestFindDirs(unittest.TestCase):
-    """find_skill_dir / find_context_dir resolution: configured path
-    wins, then the project's own directory, then None.  Nothing outside
+    """find_skill_dirs / find_context_dirs resolution: configured dirs
+    win, then the project's own directory, then nothing.  Nothing outside
     the project is discovered implicitly — it must be configured."""
 
-    def test_skill_dir_configured_wins(self):
+    def test_skill_dirs_configured_wins(self):
         with tempfile.TemporaryDirectory(prefix="pah-skills-") as d:
-            self.assertEqual(find_skill_dir("/proj", d), d)
+            self.assertEqual(find_skill_dirs("/proj", d), [d])
 
-    def test_skill_dir_default_project_fallback(self):
+    def test_skill_dirs_default_project_fallback(self):
         """A configured-but-missing path falls through to the project's
         skills/ directory."""
         with tempfile.TemporaryDirectory(prefix="pah-proj-") as proj:
             skills = os.path.join(proj, "skills")
             os.makedirs(skills)
-            self.assertEqual(find_skill_dir(proj, "/nonexistent"), skills)
+            self.assertEqual(find_skill_dirs(proj, "/nonexistent"), [skills])
 
-    def test_skill_dir_ignores_home_directory(self):
+    def test_skill_dirs_ignores_home_directory(self):
         """``~/.emacs.d/skills`` is NOT discovered implicitly any more."""
         with tempfile.TemporaryDirectory(prefix="pah-home-") as home:
             os.makedirs(os.path.join(home, ".emacs.d", "skills"))
             with mock.patch.dict(os.environ, {"HOME": home}):
-                self.assertIsNone(find_skill_dir("/proj", None))
+                self.assertEqual(find_skill_dirs("/proj", None), [])
 
-    def test_skill_dir_none_when_missing(self):
+    def test_skill_dirs_empty_when_missing(self):
         with tempfile.TemporaryDirectory(prefix="pah-proj-") as proj:
-            self.assertIsNone(find_skill_dir(proj, None))
+            self.assertEqual(find_skill_dirs(proj, None), [])
 
-    def test_context_dir_configured_wins(self):
+    def test_configured_dirs_expand_tilde_and_relative(self):
+        """Programmatic callers get the same ~/relative handling as
+        agent/command dirs, not only values read from the config file."""
+        with tempfile.TemporaryDirectory(prefix="pah-home-") as home:
+            os.makedirs(os.path.join(home, "sk"))
+            with mock.patch.dict(os.environ, {"HOME": home}):
+                expected = [os.path.join(os.path.realpath(home), "sk")]
+                got = [os.path.realpath(d) for d in find_skill_dirs("/proj", "~/sk")]
+                self.assertEqual(got, expected)
+                got = [os.path.realpath(d) for d in find_context_dirs("/proj", ["~/sk"])]
+                self.assertEqual(got, expected)
+            prev = os.getcwd()
+            os.chdir(home)
+            try:
+                self.assertEqual(find_skill_dirs("/proj", "sk"), [os.path.abspath("sk")])
+            finally:
+                os.chdir(prev)
+
+    def test_context_dirs_configured_wins(self):
         with tempfile.TemporaryDirectory(prefix="pah-ctx-") as d:
-            self.assertEqual(find_context_dir("/proj", d), d)
+            self.assertEqual(find_context_dirs("/proj", d), [d])
 
-    def test_context_dir_project_fallback(self):
+    def test_context_dirs_project_fallback(self):
         with tempfile.TemporaryDirectory(prefix="pah-proj-") as proj:
             ctx = os.path.join(proj, "contexts")
             os.makedirs(ctx)
-            self.assertEqual(find_context_dir(proj, None), ctx)
+            self.assertEqual(find_context_dirs(proj, None), [ctx])
 
-    def test_context_dir_ignores_home_directory(self):
+    def test_context_dirs_ignores_home_directory(self):
         """``~/.emacs.d/contexts`` is NOT discovered implicitly any more."""
         with tempfile.TemporaryDirectory(prefix="pah-home-") as home:
             os.makedirs(os.path.join(home, ".emacs.d", "contexts"))
             with mock.patch.dict(os.environ, {"HOME": home}):
-                self.assertIsNone(find_context_dir("/proj", None))
+                self.assertEqual(find_context_dirs("/proj", None), [])
 
-    def test_context_dir_none_when_missing(self):
+    def test_context_dirs_empty_when_missing(self):
         with tempfile.TemporaryDirectory(prefix="pah-proj-") as proj:
-            self.assertIsNone(find_context_dir(proj, None))
+            self.assertEqual(find_context_dirs(proj, None), [])
+
+    def test_multiple_configured_dirs_are_all_returned(self):
+        """A list of configured dirs yields every existing one, in order."""
+        with (
+            tempfile.TemporaryDirectory(prefix="pah-a-") as a,
+            tempfile.TemporaryDirectory(prefix="pah-b-") as b,
+        ):
+            self.assertEqual(find_skill_dirs("/proj", [a, b]), [a, b])
+            self.assertEqual(find_context_dirs("/proj", [a, b]), [a, b])
+
+    def test_missing_dirs_in_a_list_are_skipped(self):
+        """A nonexistent entry does not hide the ones that do exist."""
+        with tempfile.TemporaryDirectory(prefix="pah-a-") as a:
+            self.assertEqual(find_skill_dirs("/proj", ["/nonexistent", a]), [a])
+            self.assertEqual(find_context_dirs("/proj", ["/nonexistent", a]), [a])
+
+    def test_all_configured_dirs_missing_falls_back_to_project(self):
+        with tempfile.TemporaryDirectory(prefix="pah-proj-") as proj:
+            skills = os.path.join(proj, "skills")
+            os.makedirs(skills)
+            self.assertEqual(find_skill_dirs(proj, ["/nonexistent", "/also-missing"]), [skills])
 
 
 class TestSessionInteractive(unittest.TestCase):
@@ -228,7 +267,7 @@ class TestFindSkill(unittest.TestCase):
 
     def test_no_skill_dir_returns_none(self):
         session = RecordingSession()
-        session._skill_dir = None
+        session._skill_dirs = []
         self.assertIsNone(session.find_skill("anything"))
 
     def test_skill_found_by_frontmatter_name(self):
@@ -238,7 +277,7 @@ class TestFindSkill(unittest.TestCase):
             os.makedirs(sub)
             with open(os.path.join(sub, "SKILL.md"), "w") as f:
                 f.write("---\nname: my-rules\ndescription: rules\n---\n# Rules")
-            session._skill_dir = d
+            session._skill_dirs = [d]
             self.assertEqual(
                 session.find_skill("my-rules"),
                 os.path.realpath(os.path.join(sub, "SKILL.md")),
@@ -254,7 +293,7 @@ class TestFindSkill(unittest.TestCase):
             os.makedirs(sub)
             with open(os.path.join(sub, "SKILL.md"), "w", encoding="utf-8") as f:
                 f.write("---\nname: 天气预报助手\n---\n# body")
-            session._skill_dir = d
+            session._skill_dirs = [d]
             self.assertEqual(
                 session.find_skill("天气预报助手"),
                 os.path.realpath(os.path.join(sub, "SKILL.md")),
@@ -267,7 +306,7 @@ class TestFindSkill(unittest.TestCase):
             os.makedirs(nested)
             with open(os.path.join(nested, "SKILL.md"), "w") as f:
                 f.write("---\nname: deep-skill\n---\nbody")
-            session._skill_dir = d
+            session._skill_dirs = [d]
             self.assertEqual(
                 session.find_skill("deep-skill"),
                 os.path.realpath(os.path.join(nested, "SKILL.md")),
@@ -282,14 +321,14 @@ class TestFindSkill(unittest.TestCase):
                 f.write("# Style")
             with open(os.path.join(d, "extra.txt"), "w") as f:
                 f.write("txt")
-            session._skill_dir = d
+            session._skill_dirs = [d]
             self.assertIsNone(session.find_skill("style"))
             self.assertIsNone(session.find_skill("extra"))
 
     def test_missing_skill_returns_none(self):
         session = RecordingSession()
         with tempfile.TemporaryDirectory(prefix="pah-skills-") as d:
-            session._skill_dir = d
+            session._skill_dirs = [d]
             self.assertIsNone(session.find_skill("nope"))
 
     def test_symlinked_skill_dir_resolves(self):
@@ -305,7 +344,7 @@ class TestFindSkill(unittest.TestCase):
             with open(os.path.join(sub, "SKILL.md"), "w") as f:
                 f.write("---\nname: linked-skill\n---\n# Linked")
             os.symlink(sub, os.path.join(d, "linked"))
-            session._skill_dir = d
+            session._skill_dirs = [d]
             self.assertEqual(
                 session.find_skill("linked-skill"),
                 os.path.realpath(os.path.join(sub, "SKILL.md")),
@@ -316,7 +355,7 @@ class TestFindSkill(unittest.TestCase):
         the scanned index."""
         session = RecordingSession()
         with tempfile.TemporaryDirectory(prefix="pah-skills-") as d:
-            session._skill_dir = d
+            session._skill_dirs = [d]
             self.assertIsNone(session.find_skill("../etc"))
             self.assertIsNone(session.find_skill("a/../../etc"))
 
@@ -1803,7 +1842,7 @@ class TestEmissionFencing(unittest.TestCase):
 
 
 class TestConfiguredAgentAndCommandPaths(unittest.TestCase):
-    """paths.agent_path / paths.command_path reach the Session and drive
+    """paths.agent_paths / paths.command_paths reach the Session and drive
     agent switching, without displacing the bundled profiles."""
 
     def _session(self, **kwargs):
@@ -1813,17 +1852,31 @@ class TestConfiguredAgentAndCommandPaths(unittest.TestCase):
 
     def test_paths_are_stored(self):
         with tempfile.TemporaryDirectory(prefix="pah-paths-") as d:
-            s = self._session(agent_path=d, command_path=d)
+            s = self._session(agent_paths=d, command_paths=[d, Path(d)])
             try:
-                self.assertEqual(s._configured_agent_path, d)
-                self.assertEqual(s._configured_command_path, d)
+                self.assertEqual(s._configured_agent_paths, (d,))
+                self.assertEqual(s._configured_command_paths, (d, d))
+                self.assertEqual(s._configured_context_paths, ())
+            finally:
+                s.close()
+
+    def test_one_shot_iterable_paths_survive_repeated_use(self):
+        """A generator is materialized at construction, so the second
+        /agent discovery still sees the configured directory."""
+        with tempfile.TemporaryDirectory(prefix="pah-agents-") as d:
+            (Path(d) / "writer.md").write_text("You are a writer.", encoding="utf-8")
+            s = self._session(agent_paths=(p for p in [d]))
+            try:
+                for _ in range(2):
+                    ok, msg = s.switch_agent("writer")
+                    self.assertTrue(ok, msg)
             finally:
                 s.close()
 
     def test_switch_agent_resolves_configured_and_bundled(self):
         with tempfile.TemporaryDirectory(prefix="pah-agents-") as d:
             (Path(d) / "writer.md").write_text("You are a writer.", encoding="utf-8")
-            s = self._session(agent_path=d)
+            s = self._session(agent_paths=d)
             try:
                 ok, msg = s.switch_agent("writer")
                 self.assertTrue(ok, msg)

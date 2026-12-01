@@ -232,6 +232,34 @@ class TestFindCommand(unittest.TestCase):
     def test_unknown_command_returns_none(self):
         self.assertIsNone(find_command("no-such-command"))
 
+    def test_multiple_configured_command_dirs_merged(self):
+        """A list of command dirs contributes every command; an earlier dir
+        wins over a later one for the same name."""
+        with (
+            tempfile.TemporaryDirectory() as a,
+            tempfile.TemporaryDirectory() as b,
+        ):
+            (Path(a) / "only-a.md").write_text("A", encoding="utf-8")
+            (Path(b) / "only-b.md").write_text("B", encoding="utf-8")
+            (Path(a) / "shared.md").write_text("FROM A", encoding="utf-8")
+            (Path(b) / "shared.md").write_text("FROM B", encoding="utf-8")
+            names = {c.name for c in load_custom_commands([a, b])}
+            self.assertIn("only-a", names)
+            self.assertIn("only-b", names)
+            _, prompt, _ = find_command("shared", [a, b]).prepare(project_dir=a)
+            self.assertEqual(prompt, "FROM A")
+            _, prompt, _ = find_command("shared", [b, a]).prepare(project_dir=b)
+            self.assertEqual(prompt, "FROM B")
+
+    def test_unoverridable_names_collected_from_every_dir(self):
+        with (
+            tempfile.TemporaryDirectory() as a,
+            tempfile.TemporaryDirectory() as b,
+        ):
+            (Path(a) / "exit.md").write_text("x", encoding="utf-8")
+            (Path(b) / "exit.md").write_text("x", encoding="utf-8")
+            self.assertEqual(commands.unoverridable_command_names([a, b]), ["exit"])
+
 
 if __name__ == "__main__":
     unittest.main()

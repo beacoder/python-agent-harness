@@ -208,16 +208,16 @@ class Controller:
         return self.session.config_path
 
     @property
-    def configured_context_path(self) -> str | None:
-        return self.session._configured_context_path
+    def configured_context_paths(self) -> config.PathsArg:
+        return self.session._configured_context_paths
 
     @property
-    def configured_agent_path(self) -> str | None:
-        return self.session._configured_agent_path
+    def configured_agent_paths(self) -> config.PathsArg:
+        return self.session._configured_agent_paths
 
     @property
-    def configured_command_path(self) -> str | None:
-        return self.session._configured_command_path
+    def configured_command_paths(self) -> config.PathsArg:
+        return self.session._configured_command_paths
 
     @property
     def startup_warnings(self) -> list[str]:

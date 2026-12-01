@@ -63,7 +63,12 @@ python-agent-harness = "python_agent_harness.entry.cli:main"
 include = ["python_agent_harness*"]
 
 [tool.setuptools.package-data]
-python_agent_harness = ["prompts/*.md", "prompts/commands/*.md", "prompts/agents/*.md"]
+python_agent_harness = [
+    "prompts/*.md",
+    "prompts/commands/*.md",
+    "prompts/agents/*.md",
+    "session/config_template.json",
+]
 
 [tool.ruff]
 line-length = 100

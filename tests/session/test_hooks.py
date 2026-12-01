@@ -139,7 +139,7 @@ class TestParseHooks(unittest.TestCase):
         self.assertEqual([h.event for h in hooks], ["agent.end"])
 
     def test_config_template_hooks_are_inactive_and_examples_valid(self):
-        rendered = json.loads(config.CONFIG_TEMPLATE.format(path="/tmp/x.json"))
+        rendered = json.loads(config.render_config_template("/tmp/x.json"))
         section = rendered["hooks"]
         self.assertEqual(parse_hooks(section), [])  # only _comment/_examples
         examples = parse_hooks(section["_examples"])  # each example is valid

@@ -8,7 +8,7 @@ Commands:
                            runs repeatedly, answer mid-run questions, cancel
   config [--init]          show effective LLM config / write a template file
 
-Custom commands (prompts/commands/*.md, or paths.command_path) — like init, review,
+Custom commands (prompts/commands/*.md, or paths.command_paths) — like init, review,
 sessions, restore and summary/explain — are TUI slash commands only;
 they are NOT registered as CLI subcommands.
 
@@ -89,27 +89,27 @@ def make_session(
         # path, and a separate sub-agent log would fragment debugging
         subagent_client.log_path = client.log_path
     from ..prompts import assemble_agent_prompt, load_agent_prompt
-    from ..session.session import find_skill_dir
+    from ..session.session import find_skill_dirs
 
     abs_project = os.path.abspath(os.path.expanduser(project_dir))
-    skill_dir = find_skill_dir(abs_project, paths.get("skill_path"))
+    skill_dirs = find_skill_dirs(abs_project, paths.get("skill_paths"))
     registry = default_registry()
     tool_instructions = registry.tool_instructions()
     system_prompt = assemble_agent_prompt(
         abs_project,
         load_agent_prompt(
             config.DEFAULT_AGENT_PROMPT_FILE,
-            skill_dir=skill_dir,
+            skill_dirs=skill_dirs,
             tool_instructions=tool_instructions,
         ),
-        context_path=paths.get("context_path"),
+        context_paths=paths.get("context_paths"),
     )
     # sub-agents get ONLY their own system prompt — no parent project
     # context and no task-completion rules injected.  Tool instructions
     # are filtered to exclude tools sub-agents cannot use.
     subagent_system_prompt = load_agent_prompt(
         config.DEFAULT_SUBAGENT_PROMPT_FILE,
-        skill_dir=skill_dir,
+        skill_dirs=skill_dirs,
         tool_instructions=tool_instructions,
         excluded_tools=config.SUBAGENT_EXCLUDED_TOOLS,
     )
@@ -145,10 +145,10 @@ def make_session(
         ),
         subagent_supports_image_input=subagent_overrides.get("supports_image_input"),
         registry=registry,
-        context_path=paths.get("context_path"),
-        skill_path=paths.get("skill_path"),
-        agent_path=paths.get("agent_path"),
-        command_path=paths.get("command_path"),
+        context_paths=paths.get("context_paths"),
+        skill_paths=paths.get("skill_paths"),
+        agent_paths=paths.get("agent_paths"),
+        command_paths=paths.get("command_paths"),
         mcp=mcp_config,
         model_profiles=model_profiles,
         default_agent=default_agent,
@@ -156,6 +156,7 @@ def make_session(
         config_path=config_path,
     )
     session.install_hooks(hook_specs)
+    session.startup_warnings.extend(config.legacy_paths_warnings(config_path))
     if default_agent and default_agent != RESERVED_AGENT_NAME:
         ok, msg = session.switch_agent(default_agent)
         if not ok:
@@ -278,13 +279,13 @@ def cmd_serve(args: argparse.Namespace) -> int:
 
 
 def cmd_config(args: argparse.Namespace) -> int:
-    path = config._config_path(args.path)
+    path = config._config_path(args.path or getattr(args, "config", None))
     if args.init:
         # 0o700 dir / 0o600 file: the config holds the API key, so it must
         # not be group/world-readable (mode applies to a NEW leaf dir only;
         # an existing directory keeps its permissions).
         path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        template = config.CONFIG_TEMPLATE.format(path=str(path).replace("\\", "\\\\"))
+        template = config.render_config_template(path)
         try:
             # O_EXCL: create-only, atomically -- no exists()/write race, and
             # a pre-planted symlink at PATH is refused instead of followed.
@@ -296,10 +297,10 @@ def cmd_config(args: argparse.Namespace) -> int:
             f.write(template)
         print(f"wrote config template: {path}")
         return 0
-    settings = config.load_llm_config(args.path)
-    subagent_settings = config.load_subagent_llm_config(args.path, main=settings)
-    paths = config.load_paths_config(args.path)
-    mcp_config = config.load_mcp_config(args.path)
+    settings = config.load_llm_config(path)
+    subagent_settings = config.load_subagent_llm_config(path, main=settings)
+    paths = config.load_paths_config(path)
+    mcp_config = config.load_mcp_config(path)
     print(f"config file: {path}")
     if not path.exists():
         print("(file does not exist yet — run `python-agent-harness config --init` to create it)")
@@ -311,10 +312,16 @@ def cmd_config(args: argparse.Namespace) -> int:
     print(f"reasoning_effort: {settings['reasoning_effort']}")
     print(f"stream: {settings['stream']}")
     print(f"timeout: {settings['timeout']}")
-    print(f"context_path: {paths['context_path'] or '(default: <project>/contexts)'}")
-    print(f"skill_path: {paths['skill_path'] or '(default: <project>/skills)'}")
-    print(f"agent_path: {paths['agent_path'] or '(unset: bundled prompts/agents only)'}")
-    print(f"command_path: {paths['command_path'] or '(unset: bundled prompts/commands only)'}")
+    for key, unset in (
+        ("context_paths", "(default: <project>/contexts)"),
+        ("skill_paths", "(default: <project>/skills)"),
+        ("agent_paths", "(unset: bundled prompts/agents only)"),
+        ("command_paths", "(unset: bundled prompts/commands only)"),
+    ):
+        dirs = paths[key]
+        print(f"{key}: {', '.join(dirs) if dirs else unset}")
+    for warning in config.legacy_paths_warnings(path):
+        print(f"warning: {warning}")
     if mcp_config.servers:
         for name, server in mcp_config.servers.items():
             status = "enabled" if server.enabled else "disabled"
@@ -330,7 +337,7 @@ def cmd_config(args: argparse.Namespace) -> int:
     else:
         print('mcp: (none configured — add an "mcp" section to the config file)')
     try:
-        hooks = config.load_hooks(args.path)
+        hooks = config.load_hooks(path)
     except ValueError as e:
         print(f"hooks: INVALID — {e}")
     else:
@@ -353,7 +360,7 @@ def cmd_config(args: argparse.Namespace) -> int:
         f"reasoning_effort={subagent_settings['reasoning_effort']} "
         f"stream={subagent_settings['stream']} timeout={subagent_settings['timeout']}"
     )
-    model_profiles = config.load_models_config(args.path)
+    model_profiles = config.load_models_config(path)
     if model_profiles:
         print("models:")
         for name, profile in sorted(model_profiles.items()):
@@ -362,17 +369,17 @@ def cmd_config(args: argparse.Namespace) -> int:
             print(f"  {name}: model={model_name}, base_url={base_url}")
     else:
         print("models: (none configured — add a 'models' section to use /model)")
-    context_windows = config.load_context_windows_config(args.path)
+    context_windows = config.load_context_windows_config(path)
     if context_windows:
         print("context_windows:")
         for pattern, size in context_windows:
             print(f"  {pattern}: {size}")
     else:
         print("context_windows: (none configured — built-in table in config.py applies)")
-    default_agent = config.load_default_agent(args.path)
+    default_agent = config.load_default_agent(path)
     print(f"default_agent: {default_agent or '(default: agent.md)'}")
-    print(f"supervision.max_nudges: {config.load_max_nudges(args.path)}")
-    max_rounds, timeout = config.load_headless_limits(args.path)
+    print(f"supervision.max_nudges: {config.load_max_nudges(path)}")
+    max_rounds, timeout = config.load_headless_limits(path)
     if max_rounds is None and timeout is None:
         print(
             "headless: (unlimited — set headless.max_rounds/timeout or use --max-rounds/--timeout)"
@@ -381,7 +388,7 @@ def cmd_config(args: argparse.Namespace) -> int:
         print(
             f"headless: max_rounds={max_rounds or '(unlimited)'}, timeout={timeout or '(unlimited)'}s"
         )
-    serve_rounds, serve_timeout = config.load_serve_limits(args.path)
+    serve_rounds, serve_timeout = config.load_serve_limits(path)
     if serve_rounds is None and serve_timeout is None:
         print("serve: (unlimited — set serve.max_rounds/timeout or use --max-rounds/--timeout)")
     else:

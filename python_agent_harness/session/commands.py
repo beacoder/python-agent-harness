@@ -9,7 +9,7 @@ the run's user text.
 Tool availability per command:
 - init/review: all tools EXCEPT PlanExit (they are one-shot runs that
   must not end in a plan/build handoff)
-- custom commands (prompts/commands/*.md and paths.command_path): all tools, incl. PlanExit
+- custom commands (prompts/commands/*.md and paths.command_paths): all tools, incl. PlanExit
 - compact/summary: no tools at all (direct chat_sync calls, like the
   session-title generation)
 
@@ -26,6 +26,7 @@ from pathlib import Path
 from typing import Any
 
 from ..prompts import _git_toplevel, read_prompt_file
+from . import config
 
 PROMPTS_DIR = Path(__file__).parents[1] / "prompts"
 COMMANDS_DIR = PROMPTS_DIR / "commands"
@@ -38,7 +39,7 @@ UNOVERRIDABLE_COMMAND_NAMES = frozenset({"exit"})
 def _prompt_file_ref(f: Path) -> str:
     """Reference for ``read_prompt_file``: relative to the packaged prompts
     dir when the file lives inside it (backward compatible), absolute
-    otherwise (a custom command dir configured via ``paths.command_path``)."""
+    otherwise (a custom command dir configured via ``paths.command_paths``)."""
     try:
         return str(f.relative_to(PROMPTS_DIR))
     except ValueError:
@@ -158,11 +159,13 @@ def custom_name(file: str) -> str:
     return base.strip("-")
 
 
-def _resolve_commands_dir(commands_dir: str | os.PathLike | None) -> Path | None:
-    """Absolute path of a configured commands dir, or None when unset."""
-    if not commands_dir:
-        return None
-    return Path(os.path.abspath(os.path.expanduser(commands_dir)))
+def _resolve_commands_dirs(commands_dirs: config.PathsArg) -> list[Path]:
+    """Absolute paths of the configured commands dirs, in search order.
+
+    Accepts a single path (the historical shape) or a list, so a
+    ``paths.command_paths`` value can be passed straight through.
+    """
+    return [Path(d) for d in config.resolve_dirs(commands_dirs)]
 
 
 def _scan_commands_dir(directory: Path) -> list[SessionCommand]:
@@ -191,41 +194,50 @@ def _scan_commands_dir(directory: Path) -> list[SessionCommand]:
     return commands
 
 
-def unoverridable_command_names(commands_dir: str | os.PathLike | None = None) -> list[str]:
-    """Names in *commands_dir* skipped because the builtin cannot be replaced.
+def unoverridable_command_names(
+    commands_dirs: config.PathsArg = None,
+) -> list[str]:
+    """Names in *commands_dirs* skipped because the builtin cannot be replaced.
 
     Only ``exit`` is in that set; ``/help`` reports the files so the user
     is not left wondering why their command never ran.
     """
-    directory = _resolve_commands_dir(commands_dir)
-    if directory is None or not directory.is_dir():
-        return []
-    return sorted(
-        name
-        for name in (custom_name(f.name) for f in sorted(directory.glob("*.md")))
-        if name in UNOVERRIDABLE_COMMAND_NAMES
-    )
+    names: set[str] = set()
+    for directory in _resolve_commands_dirs(commands_dirs):
+        if not directory.is_dir():
+            continue
+        names.update(
+            name
+            for name in (custom_name(f.name) for f in sorted(directory.glob("*.md")))
+            if name in UNOVERRIDABLE_COMMAND_NAMES
+        )
+    return sorted(names)
 
 
 def load_custom_commands(
-    commands_dir: str | os.PathLike | None = None,
+    commands_dirs: config.PathsArg = None,
 ) -> list[SessionCommand]:
-    """Load custom commands from the bundled and the configured directory.
+    """Load custom commands from the bundled and the configured directories.
 
     The bundled ``prompts/commands/`` commands are always loaded.  When
-    *commands_dir* is set (``paths.command_path`` in the config file),
+    *commands_dirs* is set (``paths.command_paths`` in the config file),
     its files are layered on top: a configured command overrides a
     bundled one of the same name, and the remaining bundled commands stay
-    available.  A missing configured directory contributes nothing.
+    available.  *commands_dirs* may be a single directory or a list; with
+    a list, an earlier directory wins over a later one.  A missing
+    configured directory contributes nothing.
     """
     merged = {c.name: c for c in _scan_commands_dir(COMMANDS_DIR)}
-    configured = _resolve_commands_dir(commands_dir)
-    if configured is not None:
-        merged.update({c.name: c for c in _scan_commands_dir(configured)})
+    seen: set[str] = set()
+    for directory in _resolve_commands_dirs(commands_dirs):
+        for c in _scan_commands_dir(directory):
+            if c.name not in seen:
+                seen.add(c.name)
+                merged[c.name] = c
     return [merged[name] for name in sorted(merged)]
 
 
-def find_command(name: str, commands_dir: str | os.PathLike | None = None) -> SessionCommand | None:
+def find_command(name: str, commands_dirs: config.PathsArg = None) -> SessionCommand | None:
     """Look up a command by name.
 
     Command files win over the builtin prompt commands, so a configured
@@ -235,7 +247,7 @@ def find_command(name: str, commands_dir: str | os.PathLike | None = None) -> Se
     ``initialize.md``/``review.md`` prompts back the builtins when no
     command file claims the name.
     """
-    for c in load_custom_commands(commands_dir):
+    for c in load_custom_commands(commands_dirs):
         if c.name == name:
             return c
     if name == "init":

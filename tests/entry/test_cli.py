@@ -68,6 +68,20 @@ class TestMakeSessionPromptDefaults(unittest.TestCase):
         finally:
             session.close()
 
+    def test_legacy_paths_key_becomes_startup_warning(self):
+        """A pre-rename paths key is surfaced in the TUI banner, not dropped silently."""
+        Path(self._config_path).write_text(
+            '{"paths": {"skill_path": "/somewhere"}}', encoding="utf-8"
+        )
+        session = cli.make_session(self._tmp.name, config_path=self._config_path)
+        try:
+            self.assertTrue(
+                any("paths.skill_path" in w for w in session.startup_warnings),
+                session.startup_warnings,
+            )
+        finally:
+            session.close()
+
     def test_subagent_prompt_always_loaded(self):
         """Sub-agents get ONLY their own system prompt — no parent
         context and no task-completion rules."""
@@ -108,8 +122,8 @@ class TestMakeSessionPromptDefaults(unittest.TestCase):
         ctx_dir.mkdir()
         (ctx_dir / "notes.md").write_text("# My Notes\nHello world\n", encoding="utf-8")
         with mock.patch(
-            "python_agent_harness.session.session.find_context_dir",
-            return_value=str(ctx_dir),
+            "python_agent_harness.session.session.find_context_dirs",
+            return_value=[str(ctx_dir)],
         ):
             session = cli.make_session(self._tmp.name, config_path=self._config_path)
         try:
@@ -125,8 +139,8 @@ class TestMakeSessionPromptDefaults(unittest.TestCase):
         import unittest.mock as mock
 
         with mock.patch(
-            "python_agent_harness.session.session.find_context_dir",
-            return_value=None,
+            "python_agent_harness.session.session.find_context_dirs",
+            return_value=[],
         ):
             session = cli.make_session(self._tmp.name, config_path=self._config_path)
         try:
@@ -486,18 +500,18 @@ class TestCliEntryPoints(unittest.TestCase):
 
 def _load(path, project_dir=None, with_context=False, tool_instructions=None, excluded_tools=()):
     from python_agent_harness.prompts import load_agent_prompt, load_context_files
-    from python_agent_harness.session.session import find_context_dir, find_skill_dir
+    from python_agent_harness.session.session import find_context_dirs, find_skill_dirs
 
-    skill_dir = find_skill_dir(project_dir) if project_dir else None
+    skill_dirs = find_skill_dirs(project_dir) if project_dir else None
     prompt = load_agent_prompt(
         path,
-        skill_dir=skill_dir,
+        skill_dirs=skill_dirs,
         tool_instructions=tool_instructions,
         excluded_tools=excluded_tools,
     )
     if with_context:
-        context_dir = find_context_dir(project_dir) if project_dir else None
-        context_block = load_context_files(context_dir)
+        context_dirs = find_context_dirs(project_dir) if project_dir else None
+        context_block = load_context_files(context_dirs)
         if context_block and prompt:
             return context_block + "\n\n" + prompt
         if context_block:
@@ -597,6 +611,19 @@ class TestServeBudgetResolution(unittest.TestCase):
         out = buf.getvalue()
         self.assertIn("headless: (unlimited", out)
         self.assertIn("serve: (unlimited", out)
+
+    def test_config_command_warns_on_legacy_paths_keys(self):
+        import io
+        from contextlib import redirect_stdout
+
+        path = self._config('{"paths": {"skill_path": "~/skills", "agent_path": null}}')
+        args = cli.build_parser().parse_args(["config", "--path", path])
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            cli.cmd_config(args)
+        out = buf.getvalue()
+        self.assertIn("warning: paths.skill_path is no longer supported", out)
+        self.assertNotIn("paths.agent_path ", out)  # null legacy key: no effect, no warning
 
 
 if __name__ == "__main__":

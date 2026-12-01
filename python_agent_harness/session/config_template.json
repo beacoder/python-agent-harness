@@ -1,0 +1,102 @@
+{
+  "_comment": "python-agent-harness configuration. Location: __CONFIG_PATH__. Precedence: code defaults < this file < OPENAI_* / OPENAI_SUBAGENT_* environment variables.",
+  "llm": {
+    "base_url": "https://api.deepseek.com/v1",
+    "model": "deepseek-chat",
+    "reasoning_effort": "medium",
+    "stream": true,
+    "supports_image_input": false
+  },
+  "models": {
+    "_comment": "Named LLM profiles for /model switching. Each entry is a full set of LLM settings (base_url, api_key, model, etc.). Use /model in the TUI to switch at runtime.",
+    "deepseek": {
+      "base_url": "https://api.deepseek.com/v1",
+      "model": "deepseek-chat"
+    },
+    "openai": {
+      "base_url": "https://api.openai.com/v1",
+      "model": "gpt-5-mini"
+    }
+  },
+  "context_windows": {
+    "_comment": "Optional per-model context-window overrides (tokens). Keys are model names or substrings (e.g. deepseek-v4 = 1000000); matched in file order, first match wins. Overrides the built-in CONTEXT_WINDOWS table in config.py. Remove this section to use the built-in table.",
+    "deepseek-v4": 1000000
+  },
+  "supervision": {
+    "_comment": "Completion supervision: how many times the harness nudges the model back to work when it stops with a terminal answer. The budget is PER TOOL ROUND (it resets on every tool round), so the effective cap is max_nudges x tool rounds. Default 1 suits a model that rarely stops early; raise it for a weaker model, or set 0 to disable. Each nudge costs one extra LLM round.",
+    "max_nudges": 1
+  },
+  "subagent_llm": {
+    "_comment": "Optional overrides for sub-agent (Agent tool) requests, e.g. a cheaper model. Every key is optional; unset keys inherit the main llm settings above. Set 'profile' to a name from the 'models' section to reuse a model profile (profile settings win over explicit keys below).",
+    "profile": null,
+    "base_url": null,
+    "api_key": null,
+    "model": null,
+    "temperature": null,
+    "max_tokens": null,
+    "timeout": null,
+    "reasoning_effort": null,
+    "stream": null,
+    "supports_image_input": null
+  },
+  "headless": {
+    "_comment": "Optional server-side limits for unattended `headless` runs: 'max_rounds' caps LLM rounds (opt-in round budget) and 'timeout' caps wall-clock seconds. CLI --max-rounds/--timeout override these per call; values <= 0 or null disable. Unset = unlimited (interactive behavior).",
+    "max_rounds": null,
+    "timeout": null
+  },
+  "serve": {
+    "_comment": "Optional per-run limits for the resident `serve` protocol, applied to EACH submit (the process is resident, so every run gets a fresh budget). Same keys as 'headless': 'max_rounds' caps LLM rounds, 'timeout' caps wall-clock seconds. Enforced in-process so a driving host cannot raise its own ceiling; a tripped budget ends the run with a normal result line carrying errors[].code = 'budget' or 'timeout' plus token usage. CLI --max-rounds/--timeout override these; values <= 0 or null disable. Unset = unlimited.",
+    "max_rounds": null,
+    "timeout": null
+  },
+  "default_agent": null,
+  "bash": {
+    "_comment": "Secret-looking environment variables (names matching *API_KEY*, *SECRET*, *TOKEN, *PASSWORD*, ... see BASH_ENV_SECRET_PATTERNS in config.py) are removed from Bash commands' environment so `printenv` cannot leak them to the model (variables holding an existing file path are kept). List variable names here to pass specific ones through anyway, e.g. [\"GH_TOKEN\"] for `gh`.",
+    "env_passthrough": []
+  },
+  "paths": {
+    "_comment": "Optional overrides for context files, skills, custom agents, and custom commands. Each value is a single path or a list of paths; absolute paths or ~ expansion supported. context_paths/skill_paths replace the project-local default and every listed directory is used; agent_paths/command_paths are merged on top of the bundled prompts/ directories. When two directories provide the same name, the one listed FIRST wins. Keys starting with _ are ignored: copy values from _examples to enable them.",
+    "_examples": {
+      "context_paths": "~/.config/python-agent-harness/contexts",
+      "skill_paths": ["~/.config/python-agent-harness/skills", "~/shared/skills"],
+      "agent_paths": "~/.config/python-agent-harness/agents",
+      "command_paths": ["~/.config/python-agent-harness/commands", "~/shared/commands"]
+    },
+    "context_paths": null,
+    "skill_paths": null,
+    "agent_paths": null,
+    "command_paths": null
+  },
+  "hooks": {
+    "_comment": "Optional shell-command hooks (see README 'Hooks'). Events: tool.before, tool.after, agent.start, agent.end; each a list of {command, matcher?, timeout?, fail_closed?, env_passthrough?}. A command runs via /bin/sh -c in the project dir with the event as JSON on stdin. Exit 2 = tool.before: block the call (stderr = reason); tool.after: stderr is feedback appended to the result. agent.start: stdout (exit 0) is context for the turn. agent.end: notification. The payload is model-written (untrusted): never eval it. Secret-looking env vars are removed unless listed in env_passthrough. Keys starting with _ are ignored: copy entries from _examples to enable them.",
+    "_examples": {
+      "tool.before": [
+        {"matcher": "Bash", "command": "~/bin/pah-guard.sh", "timeout": 10, "fail_closed": true}
+      ],
+      "tool.after": [
+        {"matcher": "Edit|Write", "command": "ruff check -q . >&2 || exit 2"}
+      ],
+      "agent.start": [
+        {"command": "git status --short"}
+      ],
+      "agent.end": [
+        {"command": "notify-send 'python-agent-harness: run finished'"}
+      ]
+    }
+  },
+  "mcp": {
+    "_comment": "Optional MCP servers (requires: pip install -e '.[mcp]'). Each server's tools become agent tools named mcp__<server>__<tool>. Transports: stdio (spawn command+args, pass through env var names), streamable-http / sse (connect to url, optional headers). 'parallel: true' marks read-only servers whose tools may run concurrently; default is serial. 'timeout' bounds connects, discovery and calls (seconds).",
+    "servers": {
+      "example": {
+        "_comment": "Example only — enabled: false keeps it from connecting. Set enabled: true and adjust command/args.",
+        "transport": "stdio",
+        "command": "npx",
+        "args": ["-y", "@modelcontextprotocol/server-filesystem", "/tmp"],
+        "env": [],
+        "parallel": false,
+        "timeout": null,
+        "enabled": false
+      }
+    }
+  }
+}
