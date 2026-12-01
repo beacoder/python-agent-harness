@@ -262,7 +262,7 @@ class TestTuiCommands(unittest.TestCase):
         tui, buf = make_tui()
         tui._handle_slash("/help")
         out = buf.getvalue()
-        for s in ("/init", "/review", "/explain"):
+        for s in ("/init", "/review", "/explain", "/new"):
             self.assertIn(s, out)
         # bracket usage text must not be swallowed by rich markup
         for s in (
@@ -270,6 +270,7 @@ class TestTuiCommands(unittest.TestCase):
             "/review [project] [commit|branch|PR] review code changes",
             "/explain [project] [target]",
             "/restore [path | title | --latest | latest]   restore a saved session",
+            "/new                                 save this session and start a new one",
         ):
             self.assertIn(s, out)
 
@@ -409,6 +410,34 @@ class TestTuiCommands(unittest.TestCase):
         c.assert_called_once_with()
         s.assert_called_once_with()
 
+    def test_compact_resets_round_start_but_keeps_round_times(self):
+        """/compact shrinks the conversation, so a leftover round_start
+        would make the compacted summary render as empty.  The round times
+        are kept: the replacement history preserves the original user
+        prompts, and with them their round separators."""
+        tui, _ = make_tui()
+        tui.session.last_messages = [Message(role="user", content=f"msg {i}") for i in range(10)]
+        tui.round_start = 8
+        tui._round_times = [1.0, 2.0]
+        tui.stream_text = "LEFTOVER"
+        tui._expanded_tools.add("stale-tool-id")
+
+        def fake_compact():
+            # what a successful compaction leaves in last_messages
+            tui.session.last_messages = [
+                Message(role="user", content="**[Compacted Summary]** short")
+            ]
+            return True, "Session compacted successfully."
+
+        with mock.patch.object(tui._controller, "compact_conversation", fake_compact):
+            tui._run_compact()
+
+        self.assertEqual(tui.round_start, 0)
+        self.assertEqual(tui._round_times, [1.0, 2.0])
+        self.assertEqual(tui.stream_text, "")
+        self.assertEqual(tui._expanded_tools, set())
+        self.assertEqual(len(tui._build_history_rows()), 1)
+
     def test_sessions_and_restore_slashes_dispatch(self):
         tui, _ = make_tui()
         with (
@@ -419,6 +448,140 @@ class TestTuiCommands(unittest.TestCase):
             tui._handle_slash("/restore foo.md")
         s.assert_called_once_with()
         r.assert_called_once_with("foo.md")
+
+    def test_new_slash_dispatch(self):
+        tui, _ = make_tui()
+        with mock.patch.object(tui, "_run_new_session") as n:
+            self.assertFalse(tui._handle_slash("/new"))
+        n.assert_called_once_with()
+
+    def test_new_slash_saves_and_starts_fresh_session(self):
+        """/new saves the outgoing conversation, then drops every piece of
+        per-session state: history, todos, round boundary, round times,
+        stream buffer and the store's file/title pointers."""
+        tui, buf = make_tui()
+        tui.round_start = 3
+        tui.round_user_text = "hello agent"
+        tui._round_times = [1700000000.0]
+        tui.stream_text = "partial"
+        tui.session.context_ratio = 0.9
+        tui.session.pending_user_prompts = ["queued"]
+        tui.session._last_save_len = 3
+        tui.session._last_save_at = 123.0
+        gen = tui.session.run_generation
+        before = set(tui.session.store.list_sessions())
+
+        self.assertFalse(tui._handle_slash("/new"))
+
+        out = buf.getvalue()
+        self.assertIn("new session", out)
+        self.assertIn("previous saved:", out)
+        # the outgoing conversation reached a new file and is restorable
+        added = set(tui.session.store.list_sessions()) - before
+        self.assertEqual(len(added), 1)
+        with open(added.pop(), encoding="utf-8") as fh:
+            self.assertIn("hello agent", fh.read())
+        # ... while the store now points at no file: the next save is new
+        self.assertIsNone(tui.session.store.file_path)
+        self.assertIsNone(tui.session.store.title)
+        self.assertEqual(tui.session.store.round_times, [])
+        self.assertEqual(tui.session.run_generation, gen + 1)
+        self.assertEqual(tui.conversation_history, [])
+        self.assertEqual(tui.session.last_messages, [])
+        self.assertEqual(tui.session.todos, [])
+        self.assertIsNone(tui.session.context_ratio)
+        self.assertEqual(tui.session.pending_user_prompts, [])
+        self.assertIsNone(tui.session._last_save_at)
+        self.assertEqual(tui.session._last_save_len, 0)
+        self.assertEqual(tui.round_start, 0)
+        self.assertEqual(tui.round_user_text, "")
+        self.assertEqual(tui._round_times, [])
+        self.assertEqual(tui.stream_text, "")
+        self.assertTrue(tui._history_dirty)
+
+    def test_new_slash_on_empty_session_reports_no_save(self):
+        """With nothing to save, /new still resets and says so plainly."""
+        tui, buf = make_tui()
+        tui.session.last_messages = []
+        tui.conversation_history = []
+        self.assertFalse(tui._handle_slash("/new"))
+        out = buf.getvalue()
+        self.assertIn("new session", out)
+        self.assertNotIn("previous saved:", out)
+        self.assertNotIn("could NOT be saved", out)
+
+    def test_new_slash_reports_failed_save(self):
+        """A failed save must be reported: the conversation is dropped
+        either way, so silence would let the user believe /restore can
+        still reach it."""
+        tui, buf = make_tui()
+        with mock.patch.object(tui.session.store, "save", side_effect=OSError("disk full")):
+            self.assertFalse(tui._handle_slash("/new"))
+        out = buf.getvalue()
+        self.assertIn("new session", out)
+        self.assertIn("could NOT be saved", out)
+        self.assertNotIn("previous saved:", out)
+        # the reset still happened: the session is usable, not wedged
+        self.assertEqual(tui.session.last_messages, [])
+        self.assertIsNone(tui.session.store.file_path)
+
+    def test_new_slash_reports_failed_save_despite_older_file(self):
+        """An earlier save leaves the file on disk; a failing final flush
+        must still be reported, not shown as "previous saved"."""
+        tui, buf = make_tui()
+        self.assertTrue(tui.session.store.save("**user**: earlier"))
+        with (
+            mock.patch.object(tui.session.store, "save", side_effect=OSError("disk full")),
+            mock.patch("python_agent_harness.session.session.time.sleep"),
+        ):
+            tui._handle_slash("/new")
+        out = buf.getvalue()
+        self.assertIn("could NOT be saved", out)
+        self.assertNotIn("previous saved:", out)
+
+    def test_new_slash_with_autosave_disabled_is_not_a_failure(self):
+        """With auto-save off nothing is expected to be written, so /new
+        must not report a save failure, nor an earlier /save's file as
+        the saved conversation."""
+        from python_agent_harness.session import config
+
+        tui, buf = make_tui()
+        self.assertTrue(tui.session.store.save("**user**: earlier manual save"))
+        with mock.patch.object(config, "AUTO_SAVE_SESSION", False):
+            self.assertFalse(tui._handle_slash("/new"))
+        out = buf.getvalue()
+        self.assertIn("new session", out)
+        self.assertIn("auto-save is off", out)
+        self.assertNotIn("could NOT be saved", out)
+        self.assertNotIn("previous saved:", out)
+        self.assertEqual(tui.session.last_messages, [])
+
+    def test_new_slash_resets_plan_mode(self):
+        """/new returns plan mode to build and drops the plan file, so the
+        new session does not inherit the previous one's read-only mode."""
+        tui, _ = make_tui()
+        tui._handle_slash("/plan")
+        self.assertEqual(tui.session.plan_mode.mode.value, "plan")
+        plan_file = tui.session.plan_mode.plan_file
+        self.assertTrue(os.path.exists(plan_file))
+        tui._handle_slash("/new")
+        self.assertEqual(tui.session.plan_mode.mode.value, "build")
+        self.assertIsNone(tui.session.plan_mode.plan_file)
+        self.assertFalse(os.path.exists(plan_file))
+        self.assertIsNone(tui.session.registry.get("PlanExit"))
+
+    def test_new_slash_next_save_creates_a_new_file(self):
+        """/new repoints the store, so the next save writes a NEW session
+        file instead of overwriting the one just closed."""
+        tui, _ = make_tui()
+        before = set(tui.session.store.list_sessions())
+        tui._handle_slash("/new")
+        closed = set(tui.session.store.list_sessions()) - before
+        self.assertEqual(len(closed), 1)
+        second = tui.session.store.save("**user**: second session")
+        self.assertTrue(second and os.path.exists(second))
+        self.assertNotIn(second, closed)
+        self.assertEqual(len(set(tui.session.store.list_sessions()) - before), 2)
 
     def test_split_args_unbalanced_quote_falls_back(self):
         """An unterminated quote falls back to whitespace splitting."""
@@ -550,6 +713,96 @@ class TestTuiCommands(unittest.TestCase):
                 self.assertIn("restored:", out)
                 self.assertIn("session.md", out)
                 self.assertEqual([m.text() for m in tui.session.last_messages], ["hello", "hi"])
+
+    def test_restore_drops_stale_title_request(self):
+        """/restore replaces the session, so a title request still in
+        flight for the session being replaced must not rename the
+        restored session's file when it returns.
+
+        The saved file must live in the session directory: apply_title
+        renames within it, and a file elsewhere would make the rename
+        fail with OSError (silently) and mask the bug.
+        """
+        import threading
+
+        tui, _ = make_tui()
+        tui.session.last_messages = [Message(role="user", content="saved question")]
+        path = tui.session.store.save("**user**: saved question")
+        self.assertTrue(path and os.path.exists(path))
+        tui.session.store.remember_first_user_message("current question")
+
+        started, release = threading.Event(), threading.Event()
+
+        class _Resp:
+            def text_without_reasoning(self):
+                return "Stale-Title"
+
+        def chat_sync(*a, **k):
+            started.set()
+            release.wait(5)
+            return _Resp(), None
+
+        tui.session.client.chat_sync = chat_sync
+        worker = threading.Thread(target=tui.session.generate_session_title, daemon=True)
+        worker.start()
+        self.assertTrue(started.wait(5))
+
+        tui._run_restore(path)
+        release.set()
+        worker.join(5)
+
+        self.assertEqual(tui.session.store.file_path, path)
+        self.assertNotEqual(tui.session.store.title, "Stale-Title")
+
+    def test_restore_drops_replaced_session_state(self):
+        """/restore must not carry the replaced session's queued prompts,
+        plan mode, context ratio or save error into the restored one."""
+        tui, _ = make_tui()
+        path = tui.session.store.save("**user**: RESTORED QUESTION")
+        tui.session.switch_to_plan()
+        tui.session.pending_user_prompts = ["queued for the old session"]
+        tui.session.context_ratio = 0.9
+        tui.session._save_error = "disk full"
+
+        tui._run_restore(path)
+
+        self.assertEqual(tui.session.pending_user_prompts, [])
+        self.assertEqual(tui.session.plan_mode.mode.value, "build")
+        self.assertIsNone(tui.session.registry.get("PlanExit"))
+        self.assertIsNone(tui.session.context_ratio)
+        self.assertIsNone(tui.session._save_error)
+        self.assertEqual(tui.session.todos, [])
+        self.assertEqual([m.text() for m in tui.session.last_messages], ["RESTORED QUESTION"])
+        self.assertEqual(tui.session.store.file_path, path)
+
+    def test_restore_resets_round_state(self):
+        """/restore replaces the conversation, so the TUI's per-round state
+        must be dropped: a leftover round_start makes the live panel render
+        the restored conversation as empty, and a leftover stream buffer or
+        expanded-tool set would be shown as if it belonged to it."""
+        tui, _ = make_tui()
+        tui.stream_text = "LEFTOVER STREAM"
+        tui.round_start = 3
+        tui.round_user_text = "OLD ROUND"
+        tui._run_start = 123.0
+        tui._expanded_tools.add("stale-tool-id")
+
+        tui.session.last_messages = [
+            Message(role="user", content="RESTORED QUESTION"),
+            Message(role="assistant", content="RESTORED ANSWER"),
+        ]
+        path = tui.session.store.save(
+            "**user**: RESTORED QUESTION\n\n**assistant**: RESTORED ANSWER"
+        )
+        tui._run_restore(path)
+
+        self.assertEqual(tui.round_start, 0)
+        self.assertEqual(tui.stream_text, "")
+        self.assertEqual(tui.round_user_text, "")
+        self.assertIsNone(tui._run_start)
+        self.assertEqual(tui._expanded_tools, set())
+        # the restored conversation is actually rendered
+        self.assertEqual(len(tui._build_history_rows()), 2)
 
     def test_restore_resolved_path_not_a_file(self):
         """A resolved path that is not a file reports an error."""
@@ -782,6 +1035,27 @@ class TestTuiCommands(unittest.TestCase):
         self.assertEqual(tui.prompt_session.history.filename, expected)
         self.assertEqual(tui.prompt_session.default_buffer.history.filename, expected)
         self.assertNotEqual(expected, _history_path(startup_project))
+
+    def test_new_after_restore_switches_input_history_back(self):
+        """/new starts a session in the startup project, so Up/Down recall
+        must leave the restored project's history."""
+        from python_agent_harness.tui.input import _history_path
+
+        tui, _ = make_tui()
+        startup_project = str(tui._controller.project_dir)
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "session.md")
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(
+                    "**user**: hi\n\n;; Local Variables:\n"
+                    ";; python-agent-harness--project-dir: '/some/other/project'\n"
+                    ";; End:\n"
+                )
+            tui._run_restore(path)
+        tui._handle_slash("/new")
+        expected = _history_path(startup_project)
+        self.assertEqual(tui.prompt_session.history.filename, expected)
+        self.assertEqual(tui.prompt_session.default_buffer.history.filename, expected)
 
     def test_restore_without_project_metadata_keeps_input_history(self):
         """A session file without project metadata (old format) leaves
@@ -1902,6 +2176,139 @@ class TestModelHealthProbe(unittest.TestCase):
         tui.session.client.verify = "/nonexistent/ca.pem"
         res = tui._probe_model_availability(["deepseek"])
         self.assertEqual(res, {"deepseek": (False, "error: FileNotFoundError")})
+
+
+class TestSessionCommandSequences(unittest.TestCase):
+    """Multi-command sequences: /new -> /restore -> /clear and similar
+    transitions that exercise the interaction between session reset,
+    store reset, and TUI display state."""
+
+    def test_new_then_restore_then_clear(self):
+        """/new saves and starts fresh; /restore replaces the session;
+        /clear then wipes it — each step must leave consistent state."""
+        tui, _ = make_tui()
+        gen0 = tui.session.run_generation
+
+        tui._handle_slash("/new")
+        self.assertIsNone(tui.session.store.file_path)
+        self.assertEqual(tui.session.run_generation, gen0 + 1)
+        self.assertEqual(tui.session.last_messages, [])
+        self.assertEqual(tui.stream_text, "")
+        self.assertEqual(tui._round_times, [])
+
+        tui.session.last_messages = [Message(role="user", content="restored q")]
+        path = tui.session.store.save("**user**: restored q")
+        self.assertTrue(path and os.path.exists(path))
+        tui._run_restore(path)
+        self.assertEqual(tui.session.run_generation, gen0 + 2)
+        self.assertEqual([m.text() for m in tui.session.last_messages], ["restored q"])
+        self.assertEqual(tui.session.store.file_path, path)
+
+        gen_before_clear = tui.session.run_generation
+        tui._handle_slash("/clear")
+        self.assertEqual(tui.session.run_generation, gen_before_clear + 1)
+        self.assertEqual(tui.session.last_messages, [])
+        self.assertEqual(tui.conversation_history, [])
+        self.assertEqual(tui.stream_text, "")
+        self.assertEqual(tui._round_times, [])
+        self.assertEqual(tui.round_start, 0)
+        self.assertTrue(tui._history_dirty)
+        self.assertEqual(tui.session.store.file_path, path)
+
+    def test_new_then_clear(self):
+        """/new then /clear on the empty new session: no crash, no
+        phantom save, state stays clean."""
+        tui, _ = make_tui()
+        tui._handle_slash("/new")
+        self.assertIsNone(tui.session.store.file_path)
+
+        tui._handle_slash("/clear")
+        self.assertEqual(tui.session.last_messages, [])
+        self.assertEqual(tui.conversation_history, [])
+        self.assertIsNone(tui.session.store.file_path)
+        self.assertEqual(tui.stream_text, "")
+
+    def test_clear_then_new(self):
+        """/clear then /new: clearing drops the conversation without
+        saving, then /new on the empty session creates nothing."""
+        tui, _ = make_tui()
+        before = set(tui.session.store.list_sessions())
+
+        tui._handle_slash("/clear")
+        self.assertEqual(tui.session.last_messages, [])
+        self.assertEqual(set(tui.session.store.list_sessions()), before)
+
+        tui._handle_slash("/new")
+        self.assertIsNone(tui.session.store.file_path)
+        self.assertEqual(tui.session.last_messages, [])
+        self.assertEqual(set(tui.session.store.list_sessions()), before)
+
+    def test_new_then_new(self):
+        """/new then /new again: the second /new has nothing to save
+        and must not crash or create a phantom file."""
+        tui, _ = make_tui()
+        before = set(tui.session.store.list_sessions())
+
+        tui._handle_slash("/new")
+        saved1 = set(tui.session.store.list_sessions()) - before
+        self.assertEqual(len(saved1), 1)
+
+        tui._handle_slash("/new")
+        saved2 = set(tui.session.store.list_sessions()) - before
+        self.assertEqual(len(saved2), 1)
+        self.assertIsNone(tui.session.store.file_path)
+        self.assertEqual(tui.session.last_messages, [])
+
+    def test_restore_then_new(self):
+        """/restore then /new: the restored session is saved by /new
+        (it has messages), and the store is repointed to no file."""
+        tui, _ = make_tui()
+        tui._handle_slash("/new")
+        self.assertIsNone(tui.session.store.file_path)
+
+        tui.session.last_messages = [Message(role="user", content="temp")]
+        path = tui.session.store.save("**user**: temp")
+        tui._run_restore(path)
+
+        tui._handle_slash("/new")
+        self.assertIsNone(tui.session.store.file_path)
+        self.assertEqual(tui.session.last_messages, [])
+        self.assertTrue(os.path.exists(path))
+
+    def test_clear_then_restore(self):
+        """/clear then /restore: clearing drops the conversation, then
+        restore brings back a saved session — the store must point at
+        the restored file, not the cleared one."""
+        tui, _ = make_tui()
+        tui._handle_slash("/new")
+        tui.session.last_messages = [Message(role="user", content="to restore")]
+        path = tui.session.store.save("**user**: to restore")
+
+        tui._handle_slash("/clear")
+        self.assertEqual(tui.session.last_messages, [])
+
+        tui._run_restore(path)
+        self.assertEqual(tui.session.store.file_path, path)
+        self.assertEqual([m.text() for m in tui.session.last_messages], ["to restore"])
+
+    def test_new_restore_clear_new(self):
+        """/new -> /restore -> /clear -> /new: full cycle.  After /clear
+        the store still points at the restored file; the final /new has
+        an empty conversation so nothing is saved, but state is clean."""
+        tui, _ = make_tui()
+        tui._handle_slash("/new")
+        tui.session.last_messages = [Message(role="user", content="cycle")]
+        path = tui.session.store.save("**user**: cycle")
+
+        tui._run_restore(path)
+        tui._handle_slash("/clear")
+        self.assertEqual(tui.session.store.file_path, path)
+
+        before = set(tui.session.store.list_sessions())
+        tui._handle_slash("/new")
+        self.assertIsNone(tui.session.store.file_path)
+        self.assertEqual(tui.session.last_messages, [])
+        self.assertEqual(set(tui.session.store.list_sessions()), before)
 
 
 if __name__ == "__main__":

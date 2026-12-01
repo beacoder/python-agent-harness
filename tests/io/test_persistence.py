@@ -271,6 +271,83 @@ class TestSession(unittest.TestCase):
             finally:
                 config.SESSION_DIR = old_dir
 
+    def test_reset_under_lock_blocks_stale_apply_title(self):
+        """reset() must be atomic against apply_title: a title request that
+        already passed its generation check must not assign the closed
+        session's file_path/title after the reset, or the new session
+        would inherit (and overwrite) the old session's file."""
+        import tempfile
+        import threading
+        import unittest.mock as mock
+
+        from python_agent_harness.session import config
+
+        with tempfile.TemporaryDirectory() as d:
+            old_dir = config.SESSION_DIR
+            config.SESSION_DIR = Path(d)
+            try:
+                store = SessionPersistence(project_dir="/tmp/proj", model="m")
+                store.save("**user**: old")
+                generation = store.generation()
+
+                # Start a concurrent /new from INSIDE apply_title's
+                # critical section (os.replace is called under the IO
+                # lock): it must block until apply_title finishes, then
+                # win.  Not joined here — that would deadlock on the
+                # lock the main thread still holds.
+                reset_thread = threading.Thread(target=store.reset)
+                started = threading.Event()
+
+                def replace_and_start_reset(src, dst):
+                    reset_thread.start()
+                    started.set()
+                    return real_replace(src, dst)
+
+                import os as os_mod
+
+                real_replace = os_mod.replace
+                with mock.patch(
+                    "python_agent_harness.io.persistence.os.replace",
+                    side_effect=replace_and_start_reset,
+                ):
+                    store.apply_title("Old Title", generation)
+                self.assertTrue(started.is_set())
+                reset_thread.join(5)
+                self.assertFalse(reset_thread.is_alive())
+
+                self.assertIsNone(store.file_path)
+                self.assertIsNone(store.title)
+                self.assertNotEqual(store.generation(), generation)
+            finally:
+                config.SESSION_DIR = old_dir
+
+    def test_begin_title_request_is_one_shot_per_generation(self):
+        """The claim sets title_pending atomically; a reset releases it so
+        the new session can claim its own request."""
+        store = SessionPersistence(project_dir="/tmp/proj", model="m")
+        self.assertIsNone(store.begin_title_request())  # no first message yet
+        store.remember_first_user_message("old question")
+        claim = store.begin_title_request()
+        self.assertEqual(claim, (store.generation(), "old question"))
+        self.assertIsNone(store.begin_title_request())  # already pending
+
+        store.reset()
+        store.clear_title_pending(claim[0])  # the stale request finishing
+        store.remember_first_user_message("new question")
+        self.assertEqual(store.begin_title_request(), (store.generation(), "new question"))
+
+    def test_clear_title_pending_ignores_stale_generation(self):
+        """A finished title request must not clear the flag of a session
+        that was reset (or restarted) while it was in flight."""
+        store = SessionPersistence(project_dir="/tmp/proj", model="m")
+        stale = store.generation()
+        store.reset()
+        store.title_pending = True  # the NEW session's own request
+        store.clear_title_pending(stale)
+        self.assertTrue(store.title_pending)
+        store.clear_title_pending(store.generation())
+        self.assertFalse(store.title_pending)
+
     def test_concurrent_save_and_apply_title_do_not_split(self):
         """A save racing a title rename must not split the conversation
         across two files: save and apply_title are serialized, so the
@@ -309,8 +386,6 @@ class TestSession(unittest.TestCase):
                     t.join(10)
                 self.assertFalse(t.is_alive())
 
-                # exactly one session file survives, titled, holding the
-                # latest content — no stale untitled twin
                 from python_agent_harness.io.persistence import session_dir
 
                 files = sorted(session_dir().glob("*.md"))

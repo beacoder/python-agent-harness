@@ -791,12 +791,10 @@ class Session:
         matches the buffer settings instead of the API default.
         """
         store = self.store
-        if store.title or store.title_pending:
+        claim = store.begin_title_request()
+        if claim is None:
             return
-        first = store.first_user_message()
-        if not first:
-            return
-        store.title_pending = True
+        generation, first = claim
         try:
             from ..core.models import Message as Msg
             from ..prompts import read_prompt_file
@@ -809,13 +807,13 @@ class Session:
             )
             title = resp.text_without_reasoning()
             if title:
-                store.apply_title(title)
+                store.apply_title(title, generation)
                 if self.store.title:
                     self.log(f"session titled — {self.store.title}")
         except Exception as e:  # noqa: BLE001 - title failure is non-fatal
             self.log(f"title generation failed: {e}")
         finally:
-            store.title_pending = False
+            store.clear_title_pending(generation)
 
     def _conversation_text(self, messages: list) -> str:
         parts: list[str] = []
@@ -847,6 +845,48 @@ class Session:
             if body:
                 parts.append(f"**{m.role}**: {body}")
         return "\n\n".join(parts)
+
+    def _clear_session_state(self) -> None:
+        """Drop all per-conversation state (shared by /clear and /new)."""
+        self.run_generation += 1
+        self.last_messages = []
+        self.clear_todos()
+        self.context_ratio = None
+        self.pending_user_prompts = []
+        self._last_save_at = None
+        self._last_save_len = 0
+        self._save_error = None
+        with self._tool_diffs_lock:
+            self._tool_diffs.clear()
+        self.store.clear_conversation_state()
+        self._reset_plan_mode()
+
+    def clear_conversation(self) -> None:
+        """Wipe the conversation without starting a new session file."""
+        self._clear_session_state()
+
+    def reset_conversation(self) -> str | None:
+        """Save the current conversation, then clear all state for a new session.
+
+        Returns the saved file, or None when nothing was (or could be) saved.
+        Process-level resources (client, MCP, registry, hooks) are kept.
+        """
+        flushed = bool(self.last_messages) and config.AUTO_SAVE_SESSION
+        if flushed:
+            self.flush_auto_save(self.last_messages)
+        # an older file from an earlier save may exist even when this flush failed
+        save_ok = flushed and self._save_error is None
+        self._clear_session_state()
+        # read after the clear: it waits out an in-flight title rename
+        path = self.store.file_path
+        self.store.reset()
+        return path if save_ok and path and os.path.exists(path) else None
+
+    def _reset_plan_mode(self) -> None:
+        self.plan_mode.cleanup_plan_file()
+        self.plan_mode.mode = AgentMode.BUILD
+        self.plan_mode.pending_prompts = []
+        self.registry.unregister("PlanExit")
 
     def close(self) -> None:
         self.cancel()
@@ -1065,21 +1105,23 @@ class Session:
         """
         from ..prompts import compact_summary, compacted_messages, user_prompt_texts
 
-        # Replacing the conversation is a new generation: invalidate any
-        # worker still winding down from a cancelled run, or its
-        # salvaged-history commit would clobber the compacted buffer.
-        self.run_generation += 1
         messages = self.last_messages or []
         if not messages:
             return False, "Nothing to compact."
         if self.compacting:
+            # no bump here: it would make the in-flight compaction discard itself
             return False, "Compaction already in progress."
+        # a cancelled worker's salvaged history must not clobber the result
+        self.run_generation += 1
+        generation = self.run_generation
         self.compacting = True
         try:
             conversation = self._conversation_text(messages)
             summary = compact_summary(self.client, conversation)
             if not summary:
                 return False, "Compaction failed: empty summary."
+            if self.run_generation != generation:
+                return False, "Compaction discarded: the session was reset."
             # The summary is part of the user turn (the original system
             # prompt is passed separately and stays untouched), so it
             # replaces the history as a user message — matching the
@@ -1108,13 +1150,12 @@ class Session:
         from ..core.models import Message as Msg
         from ..prompts import read_prompt_file
 
-        # Appending to the shared conversation is a new generation: invalidate
-        # any worker still winding down from a cancelled run, or its
-        # salvaged-history commit would clobber the appended summary.
-        self.run_generation += 1
         messages = self.last_messages or []
         if not messages:
             return "Nothing to summarize."
+        # a cancelled worker's salvaged history must not clobber the summary
+        self.run_generation += 1
+        generation = self.run_generation
         conversation = self._conversation_text(messages)
         system = read_prompt_file("summary.md")
         try:
@@ -1124,6 +1165,8 @@ class Session:
             return f"Summary failed: {e}"
         if not summary:
             return "Summary failed: empty response."
+        if self.run_generation != generation:
+            return "Summary discarded: the session was reset."
         self.last_messages.append(Msg(role="assistant", content=summary))
         self.flush_auto_save(self.last_messages)
         return "Summary appended."

@@ -125,6 +125,7 @@ class SessionPersistence:
         self.file_path: str | None = None
         self.title_pending = False
         self._first_user_msg: str | None = None
+        self._generation = 0
         # wall-clock start times of each round, persisted in the
         # metadata block so restored sessions keep their round
         # timestamps (populated by the TUI on each run)
@@ -159,6 +160,53 @@ class SessionPersistence:
         stamp = time.strftime("%y%m%d%H%M%S")
         self.file_path = self._unique_path(f"{proj_name}_{stamp}")
         return self.file_path
+
+    def reset(self) -> None:
+        """Forget the current session file so the next save starts a new one.
+
+        The file on disk stays restorable; the generation bump drops any
+        title request still in flight for the closed session.
+        """
+        with self._io_lock:
+            self._generation += 1
+            self.file_path = None
+            self.title = None
+            self.title_pending = False
+            self._first_user_msg = None
+            self.round_times = []
+
+    def clear_conversation_state(self) -> None:
+        """Drop per-conversation state but keep the file and title (/clear).
+
+        The generation bump stops an in-flight title request from
+        renaming the file after the cleared conversation.
+        """
+        with self._io_lock:
+            self._generation += 1
+            self._first_user_msg = None
+            self.round_times = []
+
+    def generation(self) -> int:
+        return self._generation
+
+    def begin_title_request(self) -> tuple[int, str] | None:
+        """Claim the one-shot title request: (generation, first message), or None.
+
+        Atomic with ``reset``: a reset landing between reading the
+        generation and setting ``title_pending`` would otherwise leave the
+        new session's flag stuck True (never titled).
+        """
+        with self._io_lock:
+            if self.title or self.title_pending or not self._first_user_msg:
+                return None
+            self.title_pending = True
+            return self._generation, self._first_user_msg
+
+    def clear_title_pending(self, generation: int) -> None:
+        """Clear ``title_pending`` only if GENERATION is still current."""
+        with self._io_lock:
+            if generation == self._generation:
+                self.title_pending = False
 
     def remember_first_user_message(self, text: str) -> None:
         if self._first_user_msg is None and len(text.strip()) > 3:
@@ -216,11 +264,14 @@ class SessionPersistence:
             os.replace(tmp, path)
             return path
 
-    def apply_title(self, title: str) -> None:
-        """Rename the session file to <title>_<TS>.md (never overwriting)."""
-        # under the IO lock: the rename must not interleave with a
-        # concurrent save's write+replace (see _io_lock)
+    def apply_title(self, title: str, generation: int | None = None) -> None:
+        """Rename the session file to <title>_<TS>.md (never overwriting).
+
+        A GENERATION that is no longer current (session reset) drops the title.
+        """
         with self._io_lock:
+            if generation is not None and generation != self._generation:
+                return
             title = sanitize_title(title)
             if not title:
                 return

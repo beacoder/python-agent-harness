@@ -11,6 +11,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))  # repo root
 
 from python_agent_harness.core.models import ImagePart, Message, TextPart
+from python_agent_harness.session import config
 from python_agent_harness.tui import UiQuestion
 from tests.support import plan_cleanup  # noqa: F401,E402  (side-effect: auto-remove /tmp plan dirs)
 from tests.support.tui_test_utils import make_tui
@@ -118,6 +119,39 @@ class TestTuiRun(unittest.TestCase):
         tui._on_notify("compact")
         self.assertEqual(tui.status, " compacted")
         self.assertTrue(tui._history_dirty)
+
+    def test_compact_notify_restarts_round_at_current_prompt(self):
+        """Auto-compaction mid-run shrinks the history past round_start;
+        the round restarts at the current prompt so the live panel shows
+        neither an empty round nor every earlier preserved prompt.  Round
+        times are kept (the replacement preserves the user prompts)."""
+        tui, _ = make_tui()
+        tui.session.last_messages = [Message(role="user", content=f"msg {i}") for i in range(10)]
+        tui.round_start = 10
+        tui.round_user_text = "CURRENT PROMPT"
+        tui._round_times = [1.0, 2.0]
+
+        # what auto-compaction leaves in last_messages
+        tui.session.last_messages = [
+            Message(role="user", content="**[Compacted Summary]** short"),
+            Message(role="user", content="q1"),
+            Message(role="user", content="CURRENT PROMPT"),
+            Message(role="user", content=config.RESUME_MESSAGE, injected=True),
+        ]
+        tui._on_notify("compact")
+
+        self.assertEqual(tui.round_start, 2)
+        self.assertEqual(tui.round_user_text, "")
+        self.assertEqual(tui._round_times, [1.0, 2.0])
+        rows = tui._build_history_rows()
+        self.assertEqual(len(rows), 1)  # current prompt; resume message is hidden
+
+    def test_compact_notify_without_prompts_starts_at_zero(self):
+        tui, _ = make_tui()
+        tui.round_start = 5
+        tui.session.last_messages = [Message(role="user", content="**[Compacted Summary]** s")]
+        tui._on_notify("compact")
+        self.assertEqual(tui.round_start, 0)
 
     def test_on_notify_save_error(self):
         tui, _ = make_tui()
@@ -262,6 +296,70 @@ class TestTuiRun(unittest.TestCase):
         self.assertEqual(tui.session.run_generation, gen + 1)
         self.assertEqual(tui.conversation_history, [])
         self.assertEqual(tui.session.last_messages, [])
+
+    def test_clear_resets_all_session_and_tui_state(self):
+        """/clear must reset the same state as /new: plan mode, tool diffs,
+        context ratio, auto-save debounce, and all TUI display state."""
+        tui, _ = make_tui()
+        gen = tui.session.run_generation
+        tui.round_start = 3
+        tui.round_user_text = "hello agent"
+        tui._round_times = [1700000000.0]
+        tui.stream_text = "partial"
+        tui._run_start = 123.0
+        tui.session.context_ratio = 0.9
+        tui.session.pending_user_prompts = ["queued"]
+        tui.session._last_save_len = 3
+        tui.session._last_save_at = 123.0
+        tui.session.switch_to_plan()
+        self.assertEqual(tui.session.plan_mode.mode.value, "plan")
+
+        tui._handle_slash("/clear")
+
+        self.assertEqual(tui.session.run_generation, gen + 1)
+        self.assertEqual(tui.conversation_history, [])
+        self.assertEqual(tui.session.last_messages, [])
+        self.assertEqual(tui.session.todos, [])
+        self.assertIsNone(tui.session.context_ratio)
+        self.assertEqual(tui.session.pending_user_prompts, [])
+        self.assertIsNone(tui.session._last_save_at)
+        self.assertEqual(tui.session._last_save_len, 0)
+        self.assertEqual(tui.session.plan_mode.mode.value, "build")
+        self.assertIsNone(tui.session.registry.get("PlanExit"))
+        self.assertEqual(tui.round_start, 0)
+        self.assertEqual(tui.round_user_text, "")
+        self.assertEqual(tui._round_times, [])
+        self.assertEqual(tui.stream_text, "")
+        self.assertIsNone(tui._run_start)
+        self.assertTrue(tui._history_dirty)
+
+    def test_clear_drops_stale_first_message_and_round_times(self):
+        """/clear keeps the session file, so the store's per-conversation
+        state must be dropped explicitly: a stale first message would
+        title the new conversation after the cleared one, and stale round
+        times would be persisted into its metadata block."""
+        tui, _ = make_tui()
+        tui.session.last_messages = [Message(role="user", content="OLD QUESTION")]
+        tui.session.store.remember_first_user_message("OLD QUESTION")
+        tui.session.store.round_times = [111.0]
+        path = tui.session.store.save("**user**: OLD QUESTION")
+
+        tui._handle_slash("/clear")
+
+        self.assertIsNone(tui.session.store.first_user_message())
+        self.assertEqual(tui.session.store.round_times, [])
+        # the file identity survives: /clear does not start a new session
+        self.assertEqual(tui.session.store.file_path, path)
+
+        # the new conversation's first message is what titles it
+        tui.session.last_messages = [Message(role="user", content="NEW QUESTION")]
+        tui.session.remember_user_text(tui.session.last_messages)
+        self.assertEqual(tui.session.store.first_user_message(), "NEW QUESTION")
+
+        # and its metadata block carries no round time from the old session
+        tui.session.flush_auto_save(tui.session.last_messages)
+        with open(path, encoding="utf-8") as f:
+            self.assertNotIn("round-times", f.read())
 
     def test_restore_bumps_run_generation(self):
         """/restore replaces the conversation generation: a dying worker from

@@ -2,7 +2,7 @@
 
 Contains the CommandMixin with all slash command dispatch, session
 command execution (/init /review /explain), /model switching,
-/compact, /summary, /sessions, /restore, and session body parsing.
+/compact, /summary, /sessions, /restore, /new, and session body parsing.
 """
 
 from __future__ import annotations
@@ -129,6 +129,7 @@ class CommandMixin:
         lock: threading.Lock
         _current_tool: str
         _round_times: list[float]
+        _expanded_tools: set[str]
 
         def _start_agent(
             self,
@@ -182,12 +183,11 @@ class CommandMixin:
         elif cmd == "/restore":
             self._run_restore(arg)
         elif cmd == "/clear":
-            # Replacing the conversation is a new generation: invalidate any
-            # worker still winding down from a cancelled run, or its
-            # salvaged-history commit would resurrect what we just wiped.
             self._controller.clear_conversation()
-            self.conversation_history = []
+            self._reset_round_state()
             self.console.print("[yellow]Conversation history cleared.[/yellow]")
+        elif cmd == "/new":
+            self._run_new_session()
         elif cmd == "/model":
             self._run_model_command(arg)
         elif cmd == "/agent":
@@ -241,6 +241,7 @@ class CommandMixin:
                 + explain_line
                 + "/sessions                            list saved sessions\n"
                 "/restore [path | title | --latest | latest]   restore a saved session (conversation + agent + model)\n"
+                "/new                                 save this session and start a new one\n"
                 "/model [name]                        switch LLM model profile\n"
                 "/agent [name]                        switch agent system prompt\n"
                 "Ctrl-C cancels the current execution (app stays open); "
@@ -546,7 +547,7 @@ class CommandMixin:
             # history too, or the next run would restart from the old
             # full conversation and immediately re-compact it.
             self.conversation_history = list(self._controller.last_messages)
-            self._history_dirty = True
+            self._reset_round_state(keep_round_times=True)
         self.console.print(Text(sanitize_terminal(str(msg))))
 
     def _refresh_model_profiles(self) -> None:
@@ -977,9 +978,9 @@ class CommandMixin:
                 self.console.print(f"[yellow]warning: {safe_markup(msg)}[/yellow]")
 
         apply_saved_session(self._controller, saved, report)
+        self._reset_round_state()
         # Round timestamps keep the dump separators' HH:MM:SS times.
         self._round_times = list(saved.round_times)
-        self._history_dirty = True
         # The restored session belongs to the saved project: switch the
         # input history (Up/Down recall) to that project's file too, so
         # the recalled prompts match the restored conversation.
@@ -990,6 +991,44 @@ class CommandMixin:
             f"[green]restored:[/green] {safe_markup(os.path.basename(path))} "
             f"(project={safe_markup(saved_project or '?')}, {len(saved.messages)} messages)"
         )
+
+    def _reset_round_state(self, keep_round_times: bool = False) -> None:
+        """Drop per-round display state after the conversation is replaced.
+
+        A leftover ``round_start`` renders the new conversation as empty.
+        KEEP_ROUND_TIMES is for /compact, which keeps the user prompts.
+        """
+        self.stream_text = ""
+        self.round_start = 0
+        self.round_user_text = ""
+        if not keep_round_times:
+            self._round_times = []
+        self._run_start = None
+        self._expanded_tools.clear()
+        self._history_dirty = True
+        self._data_event.set()
+
+    def _run_new_session(self) -> None:
+        """Save the current session and start a fresh one."""
+        had_messages = bool(self._controller.last_messages)
+        saved = self._controller.new_session()
+        self._reset_round_state()
+        # /restore may have pointed Up/Down recall at another project's history
+        self._switch_input_history(str(self._controller.project_dir))
+        if saved:
+            self.console.print(f"[green]new session[/green] (previous saved: {safe_markup(saved)})")
+        elif had_messages and config.AUTO_SAVE_SESSION:
+            self.console.print(
+                "[green]new session[/green] "
+                "[red](the previous conversation could NOT be saved)[/red]"
+            )
+        elif had_messages:
+            self.console.print(
+                "[green]new session[/green] "
+                "[dim](auto-save is off: the previous conversation was not saved)[/dim]"
+            )
+        else:
+            self.console.print("[green]new session[/green]")
 
     def _switch_input_history(self, project_dir: str) -> None:
         """Point the prompt session's Up/Down recall at PROJECT_DIR's

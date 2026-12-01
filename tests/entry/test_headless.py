@@ -352,8 +352,8 @@ class TestRestoreSession(unittest.TestCase):
         self.assertEqual(ctrl.store.file_path, path)
         self.assertEqual(len(ctrl.last_messages), 2)
         self.assertIn("restored:", err.getvalue())
-        self.assertEqual(ctrl.run_generation, 1)
-        ctrl.clear_todos.assert_called_once()
+        # clears todos/plan mode/queued prompts and bumps run_generation
+        ctrl.clear_conversation.assert_called_once()
 
     def test_restore_reads_a_session_with_raw_bytes(self):
         """A saved session may carry lone surrogates (the tools read

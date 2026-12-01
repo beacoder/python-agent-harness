@@ -138,8 +138,15 @@ def apply_saved_session(controller: Controller, saved: SavedSession, report: Rep
     ``last_messages`` (what the views render).  ``run_generation`` is
     bumped so a worker still winding down from a cancelled run cannot
     clobber the restored history with its salvaged one.
+
+    The replaced session's state (queued prompts, plan mode, todos,
+    context ratio, save state) is cleared first, as /clear does, which
+    also bumps ``run_generation``; the store reset drops a title request
+    still in flight for it.
     """
+    controller.clear_conversation()
     store = controller.store
+    store.reset()
     store.round_times = saved.round_times
     store.file_path = saved.path
     title = persistence.title_from_filename(saved.path)
@@ -147,7 +154,5 @@ def apply_saved_session(controller: Controller, saved: SavedSession, report: Rep
         store.title = title
     restore_agent(controller, saved.meta.get(AGENT_KEY), report)
     restore_model(controller, saved.meta.get(MODEL_KEY), report)
-    controller.run_generation += 1
     controller.conversation_history = list(saved.messages)
     controller.last_messages = list(saved.messages)
-    controller.clear_todos()

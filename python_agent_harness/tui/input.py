@@ -77,6 +77,7 @@ SLASH_COMMANDS = [
     "/sessions",
     "/restore",
     "/clear",
+    "/new",
     "/model",
     "/agent",
     "/exit",

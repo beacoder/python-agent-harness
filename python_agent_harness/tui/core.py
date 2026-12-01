@@ -40,6 +40,16 @@ from .render import RenderMixin, safe_markup
 _MAX_CONSECUTIVE_UI_ERRORS = 3
 
 
+def _last_prompt_index(messages: list[Message]) -> int:
+    """Index of the last real user prompt (not injected, not the compact frame), else 0."""
+    frame = config.COMPACT_HEADER.strip()
+    for i in range(len(messages) - 1, -1, -1):
+        m = messages[i]
+        if m.role == "user" and not m.injected and not m.text().startswith(frame):
+            return i
+    return 0
+
+
 class Tui(RenderMixin, InputMixin, CommandMixin):
     """Interactive Rich TUI for the agent harness.
 
@@ -221,8 +231,13 @@ class Tui(RenderMixin, InputMixin, CommandMixin):
                 self.status = " running tools"
                 self._history_dirty = True
         elif kind == "compact":
+            # the shrunk history invalidates round_start; restart the round at
+            # the current prompt so earlier preserved prompts stay out of the
+            # live panel (round times are kept: the prompts survive)
             with self.lock:
                 self.status = " compacted"
+                self.round_start = _last_prompt_index(self._controller.last_messages or [])
+                self.round_user_text = ""
                 self._history_dirty = True
         elif kind == "retry":
             # A connection error mid-stream: the client discarded the
@@ -287,7 +302,7 @@ class Tui(RenderMixin, InputMixin, CommandMixin):
             Panel(
                 Text.from_markup(
                     "[bold]Commands:[/bold] /plan /build /init /review /explain "
-                    "/compact /save /summary /sessions /restore /model /agent /help /exit\n\n"
+                    "/compact /save /summary /sessions /restore /new /model /agent /help /exit\n\n"
                     "Ctrl-C cancels the current execution (the app stays open); "
                     "Ctrl-D or /exit quits.\n"
                     "Type a message — Enter for a new line, Esc then Enter "

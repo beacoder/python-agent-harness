@@ -1528,6 +1528,21 @@ class TestAgentLoop(unittest.TestCase):
         self.assertIsNone(loop.run())
         self.assertEqual(session.last_messages, [])
 
+    def test_cancelled_worker_does_not_resurrect_after_new_session(self):
+        """Same guarantee for /new: it resets the conversation AND the
+        session store, so a cancelled worker still unwinding must not
+        commit its salvaged history into the new session."""
+        session = RecordingSession()
+        session.tools_enabled = False
+        session.cancel_event.set()
+        session.cancel_generation += 1  # Ctrl-C
+        loop = AgentLoop(session, messages=[Message(role="user", content="q2")])
+        loop._run_gen = session.run_generation  # captured before /new
+        session.reset_conversation()  # /new: new generation + fresh store
+        self.assertIsNone(loop.run())
+        self.assertEqual(session.last_messages, [])
+        self.assertIsNone(session.store.file_path)
+
     def test_compact_and_summary_bump_run_generation(self):
         """/compact and /summary replace the shared conversation, so they
         must invalidate in-flight workers just like /clear and /restore

@@ -271,10 +271,14 @@ class Controller:
 
     def clear_conversation(self) -> None:
         """Reset the conversation to empty (a new run generation)."""
-        self.session.run_generation += 1
-        self.session.last_messages = []
+        self.session.clear_conversation()
         self.conversation_history = []
-        self.session.clear_todos()
+
+    def new_session(self) -> str | None:
+        """Save the current session and start a fresh one; return the saved path."""
+        saved = self.session.reset_conversation()
+        self.conversation_history = []
+        return saved
 
     # ------------------------------------------------------------------
     # run lifecycle

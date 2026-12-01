@@ -508,6 +508,89 @@ class TestTitleGeneration(unittest.TestCase):
         self.assertIn("title generation failed: api down", session.logs[-1])
         self.assertFalse(session.store.title_pending)
 
+    def test_stale_title_dropped_after_reset(self):
+        """A title request still in flight when the session is reset must
+        not name the new session after the closed one's first message."""
+        started, release = threading.Event(), threading.Event()
+
+        def chat_sync(
+            messages, system=None, temperature=None, max_tokens=None, reasoning_effort=None
+        ):
+            started.set()
+            release.wait(5)
+            return Message(role="assistant", content="Old-Session-Title"), Usage()
+
+        session = self.make_session(chat_sync)
+        worker = threading.Thread(target=session.generate_session_title, daemon=True)
+        worker.start()
+        self.assertTrue(started.wait(5))
+        generation = session.store.generation()
+
+        session.reset_conversation()
+        self.assertNotEqual(session.store.generation(), generation)
+
+        release.set()
+        worker.join(5)
+        self.assertIsNone(session.store.title)
+        self.assertFalse(session.store.title_pending)
+
+    def test_stale_title_dropped_after_clear(self):
+        """/clear keeps the session file, so it must still bump the store
+        generation: a title request in flight for the cleared conversation
+        would otherwise rename the file after content that no longer
+        exists."""
+        started, release = threading.Event(), threading.Event()
+
+        def chat_sync(
+            messages, system=None, temperature=None, max_tokens=None, reasoning_effort=None
+        ):
+            started.set()
+            release.wait(5)
+            return Message(role="assistant", content="Old-Session-Title"), Usage()
+
+        session = self.make_session(chat_sync)
+        session.last_messages = [Message(role="user", content="OLD QUESTION")]
+        session.store.remember_first_user_message("OLD QUESTION")
+        path = session.store.save("**user**: OLD QUESTION")
+
+        worker = threading.Thread(target=session.generate_session_title, daemon=True)
+        worker.start()
+        self.assertTrue(started.wait(5))
+
+        session.clear_conversation()
+        release.set()
+        worker.join(5)
+
+        self.assertIsNone(session.store.title)
+        self.assertEqual(session.store.file_path, path)
+
+    def test_stale_title_does_not_rename_new_session_file(self):
+        """The worse variant: the new session has already saved, so a
+        stale title would rename ITS file to the old session's title."""
+        started, release = threading.Event(), threading.Event()
+
+        def chat_sync(
+            messages, system=None, temperature=None, max_tokens=None, reasoning_effort=None
+        ):
+            started.set()
+            release.wait(5)
+            return Message(role="assistant", content="Old-Session-Title"), Usage()
+
+        session = self.make_session(chat_sync)
+        worker = threading.Thread(target=session.generate_session_title, daemon=True)
+        worker.start()
+        self.assertTrue(started.wait(5))
+
+        session.reset_conversation()
+        new_path = session.store.save("**user**: new session question")
+        self.assertTrue(new_path)
+
+        release.set()
+        worker.join(5)
+        self.assertEqual(session.store.file_path, new_path)
+        self.assertIsNone(session.store.title)
+        self.assertTrue(os.path.exists(new_path))
+
 
 class TestCancel(unittest.TestCase):
     def test_cancel_tolerates_abort_failure(self):
@@ -810,6 +893,68 @@ class TestCompactConversation(unittest.TestCase):
         self.assertFalse(ok)
         self.assertEqual(msg, "Compaction already in progress.")
 
+    def test_rejected_compaction_does_not_discard_the_in_flight_one(self):
+        """A second /compact rejected as in-progress must not bump the run
+        generation, or the first compaction would discard its own result."""
+        started, release = threading.Event(), threading.Event()
+
+        def chat_sync(
+            messages, system=None, temperature=None, max_tokens=None, reasoning_effort=None
+        ):
+            started.set()
+            release.wait(5)
+            return Message(role="assistant", content="SUMMARY"), Usage()
+
+        session = self.make_session(chat_sync)
+        session.last_messages = [Message(role="user", content="question")]
+        result = {}
+        worker = threading.Thread(
+            target=lambda: result.update(r=session.compact_conversation()), daemon=True
+        )
+        worker.start()
+        self.assertTrue(started.wait(5))
+        gen = session.run_generation
+
+        self.assertEqual(session.compact_conversation(), (False, "Compaction already in progress."))
+        self.assertEqual(session.run_generation, gen)
+
+        release.set()
+        worker.join(5)
+        self.assertEqual(result["r"], (True, "Session compacted successfully."))
+        self.assertIn("Compacted Summary", session.last_messages[0].text())
+
+    def test_compaction_discarded_when_session_reset_mid_flight(self):
+        """A compaction whose summary request is in flight when /new (or
+        /clear) resets the session must not commit: it would resurrect
+        the closed session's messages into the new one."""
+        started, release = threading.Event(), threading.Event()
+
+        def chat_sync(
+            messages, system=None, temperature=None, max_tokens=None, reasoning_effort=None
+        ):
+            started.set()
+            release.wait(5)
+            return Message(role="assistant", content="OLD SUMMARY"), Usage()
+
+        session = self.make_session(chat_sync)
+        session.last_messages = [Message(role="user", content="OLD Q")]
+        result = {}
+        worker = threading.Thread(
+            target=lambda: result.update(r=session.compact_conversation()), daemon=True
+        )
+        worker.start()
+        self.assertTrue(started.wait(5))
+
+        session.reset_conversation()
+        release.set()
+        worker.join(5)
+
+        ok, msg = result["r"]
+        self.assertFalse(ok)
+        self.assertEqual(msg, "Compaction discarded: the session was reset.")
+        self.assertEqual(session.last_messages, [])
+        self.assertFalse(session.compacting)
+
     def test_empty_summary_fails(self):
         def chat_sync(
             messages, system=None, temperature=None, max_tokens=None, reasoning_effort=None
@@ -938,6 +1083,37 @@ class TestSummarizeConversation(unittest.TestCase):
         session.client.chat_sync = chat_sync
         session.last_messages = [Message(role="user", content="hi")]
         self.assertEqual(session.summarize_conversation(), "Summary failed: empty response.")
+
+    def test_summary_discarded_when_session_reset_mid_flight(self):
+        """A summary whose request is in flight when /new (or /clear)
+        resets the session must not be appended: it would resurrect the
+        closed session's content into the new one."""
+        started, release = threading.Event(), threading.Event()
+
+        def chat_sync(
+            messages, system=None, temperature=None, max_tokens=None, reasoning_effort=None
+        ):
+            started.set()
+            release.wait(5)
+            return Message(role="assistant", content="OLD SUMMARY"), Usage()
+
+        session = RecordingSession()
+        session.client = FakeClient([])
+        session.client.chat_sync = chat_sync
+        session.last_messages = [Message(role="user", content="OLD Q")]
+        result = {}
+        worker = threading.Thread(
+            target=lambda: result.update(r=session.summarize_conversation()), daemon=True
+        )
+        worker.start()
+        self.assertTrue(started.wait(5))
+
+        session.reset_conversation()
+        release.set()
+        worker.join(5)
+
+        self.assertEqual(result["r"], "Summary discarded: the session was reset.")
+        self.assertEqual(session.last_messages, [])
 
     def test_success_flushes_past_the_debounce(self):
         """The appended summary must reach the session file now, not on
