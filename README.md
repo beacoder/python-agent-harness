@@ -135,10 +135,10 @@ All LLM settings live in `~/.config/python-agent-harness/config.json`. Environme
     "max_nudges": 1
   },
   "paths": {
-    "context_paths": null,
-    "skill_paths": null,
-    "agent_paths": null,
-    "command_paths": null
+    "context_paths": "~/.config/python-agent-harness/contexts",
+    "skill_paths": ["~/.config/python-agent-harness/skills", "~/shared/skills"],
+    "agent_paths": "~/.config/python-agent-harness/agents",
+    "command_paths": ["~/.config/python-agent-harness/commands", "~/shared/commands"]
   },
   "mcp": {
     "servers": {
