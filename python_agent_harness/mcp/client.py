@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import contextlib
 import os
-from typing import Any
+from typing import Any, cast
 
 try:
     import httpx2  # shipped as part of the mcp SDK
@@ -31,7 +31,11 @@ try:
 
     _MCP_AVAILABLE = True
 except ImportError:  # pragma: no cover - depends on the optional extra
+    # Placeholders keep the names bound for the type checker; every use site
+    # sits behind _require_sdk(), which raises when the extra is missing.
     _MCP_AVAILABLE = False
+    httpx2 = Client = sse_client = StdioServerParameters = stdio_client = cast(Any, None)
+    streamable_http_client = cast(Any, None)
 
 
 class MCPUnavailableError(RuntimeError):

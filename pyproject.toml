@@ -85,10 +85,9 @@ ignore = ["E501"]
 [tool.pyright]
 include = ["python_agent_harness"]
 pythonVersion = "3.11"
-# "basic" surfaces the real Optional-access issues without the full strict
-# firehose. The tree is clean under this mode and the CI type-check job
-# blocks on it.
-typeCheckingMode = "basic"
+# "standard" adds override-compatibility and possibly-unbound checks on top of
+# basic without the full strict firehose.
+typeCheckingMode = "standard"
 
 [tool.coverage.run]
 source = ["python_agent_harness"]

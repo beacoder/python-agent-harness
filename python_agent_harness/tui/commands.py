@@ -121,7 +121,6 @@ class CommandMixin:
         _controller: Controller
         console: Console
         prompt_session: PromptSession
-        conversation_history: list[Message]
         _history_dirty: bool
         _data_event: threading.Event
         agent_running: bool
@@ -130,6 +129,14 @@ class CommandMixin:
         _current_tool: str
         _round_times: list[float]
         _expanded_tools: set[str]
+
+        # a property, matching the concrete TUI class (which proxies the
+        # controller's list via getter/setter)
+        @property
+        def conversation_history(self) -> list[Message]: ...
+
+        @conversation_history.setter
+        def conversation_history(self, value: list[Message]) -> None: ...
 
         def _start_agent(
             self,

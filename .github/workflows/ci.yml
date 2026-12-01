@@ -54,8 +54,7 @@ jobs:
           python -m pip install --upgrade pip
           pip install -e ".[dev]"
 
-      # Pyright is a blocking gate: the tree reports zero errors under
-      # `typeCheckingMode = "basic"`.
+      # Pyright is a blocking gate: any diagnostic fails the build.
       - name: Pyright
         run: pyright
 
