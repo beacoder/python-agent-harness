@@ -81,6 +81,7 @@ SLASH_COMMANDS = [
     "/new",
     "/model",
     "/agent",
+    "/help",
     "/exit",
 ]
 # NOTE: custom commands (/explain, ...) are NOT listed here — they are

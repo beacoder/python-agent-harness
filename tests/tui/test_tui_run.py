@@ -2,6 +2,7 @@
 worker staleness, run generations, notify/log status updates)."""
 
 import io
+import os
 import sys
 import tempfile
 import unittest
@@ -10,9 +11,12 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))  # repo root
 
+from rich.cells import cell_len
+
+from python_agent_harness import __version__
 from python_agent_harness.core.models import ImagePart, Message, TextPart
 from python_agent_harness.session import config
-from python_agent_harness.tui import UiQuestion
+from python_agent_harness.tui import SLASH_COMMANDS, UiQuestion
 from tests.support import plan_cleanup  # noqa: F401,E402  (side-effect: auto-remove /tmp plan dirs)
 from tests.support.tui_test_utils import make_tui
 
@@ -493,8 +497,9 @@ class TestTuiRun(unittest.TestCase):
         with mock.patch.object(tui, "_read_multiline", return_value=None):
             tui.run()
         out = buf.getvalue()
-        self.assertIn("python-agent-harness — interactive AI coding agent", out)
-        self.assertIn("Commands:", out)
+        self.assertIn(f"python-agent-harness {__version__}", out)
+        self.assertIn("commands", out)
+        self.assertIn("/plan", out)
 
     def test_run_handles_empty_and_slash_input(self):
         """Blank lines are skipped, non-exit slashes continue the loop,
@@ -543,6 +548,16 @@ class TestTuiRun(unittest.TestCase):
             tui.run()
         self.assertIn("/tmp/llm.log", buf.getvalue())
 
+    def test_banner_skips_the_logs_row_without_a_path(self):
+        """Logging enabled but no path resolved: no empty "logs" row."""
+        import python_agent_harness.tui.core as tui_core
+
+        tui, buf = make_tui()
+        tui.session.client.log_path = None
+        with mock.patch.object(tui_core.config, "LLM_LOG_ENABLED", True):
+            tui.console.print(tui._banner())
+        self.assertNotIn("logs", buf.getvalue())
+
     def test_run_shows_startup_warnings(self):
         """Non-fatal startup warnings (e.g. an unknown default_agent)
         are rendered in the TUI banner so the user actually sees them."""
@@ -550,7 +565,171 @@ class TestTuiRun(unittest.TestCase):
         tui.session.startup_warnings.append("default_agent: unknown agent: no-such-agent")
         with mock.patch.object(tui, "_read_multiline", return_value=None):
             tui.run()
-        self.assertIn("warning: default_agent: unknown agent: no-such-agent", buf.getvalue())
+        out = buf.getvalue()
+        self.assertIn("warning", out)
+        self.assertIn("default_agent: unknown agent: no-such-agent", out)
+
+    def test_banner_command_list_follows_the_runnable_set(self):
+        """The banner derives its command list instead of hardcoding it:
+        a builtin added to SLASH_COMMANDS and a custom command file both
+        show up without touching the banner."""
+        tui, buf = make_tui()
+        tui._controller.session._configured_command_paths = None
+        with mock.patch(
+            "python_agent_harness.tui.input.SLASH_COMMANDS", [*SLASH_COMMANDS, "/frobnicate"]
+        ):
+            tui.console.print(tui._banner())
+        out = buf.getvalue()
+        self.assertIn("/frobnicate", out)
+        # /clear was missing from the old hardcoded list
+        self.assertIn("/clear", out)
+        # custom commands are discovered, not hardcoded
+        self.assertIn("/explain", out)
+
+    def test_banner_wraps_under_its_labels_on_a_narrow_terminal(self):
+        """Every banner row keeps its dim label, and a value wraps under
+        that label instead of running past the panel border: the old
+        one-paragraph banner split sentences at the border."""
+        tui, buf = make_tui()
+        tui.console.width = 48
+        tui.console.print(tui._banner())
+        out = buf.getvalue()
+        self.assertIn("commands", out)
+        self.assertIn("input", out)
+        self.assertIn("attach", out)
+        indent = " " * (1 + len("commands") + 2)  # border + label column + padding
+        self.assertRegex(out, rf"\n│{indent}\S")
+        for line in out.splitlines():
+            self.assertLessEqual(cell_len(line), 48, line)
+
+    def test_banner_title_degrades_instead_of_being_cut(self):
+        """Rich cuts a title that does not fit, with no ellipsis: a 20-cell
+        terminal rendered "python-agent-harness 1.". The banner picks the
+        longest title that fits and drops it where even the name is cut."""
+        full = f"python-agent-harness {__version__} — interactive AI coding agent"
+        versioned = f"python-agent-harness {__version__}"
+        cases = (
+            (80, full),
+            (62, versioned),  # 1 cell short of the tagline: rich also pads it
+            (40, versioned),  # tagline dropped, version kept
+            (30, "python-agent-harness"),  # version dropped, name kept
+        )
+        for width, expected in cases:
+            tui, buf = make_tui()
+            tui.console.width = width
+            tui.console.print(tui._banner())
+            top = buf.getvalue().splitlines()[0]
+            # the padded form proves the title is whole, not cut
+            self.assertIn(f" {expected} ", top, f"width={width}: {top}")
+            self.assertLessEqual(cell_len(top), width)
+        # too narrow even for the bare name: no title at all, not a cut one
+        tui, buf = make_tui()
+        tui.console.width = 18
+        tui.console.print(tui._banner())
+        top = buf.getvalue().splitlines()[0]
+        self.assertLessEqual(set(top), set("╭─╮"), top)
+        self.assertNotIn("python-agent-h", top)
+
+    def test_banner_shortens_the_project_path_under_home(self):
+        """The project dir is shown as ~/… so a deep workspace path does
+        not eat the whole row."""
+        tui, buf = make_tui()
+        tui._controller.project_dir = str(Path.home() / "workspace" / "proj")
+        tui.console.print(tui._banner())
+        self.assertIn("~/workspace/proj", buf.getvalue())
+
+    def test_banner_lists_a_custom_command_that_matches_a_builtin_once(self):
+        """A command file shadowing a builtin (review.md) must not be
+        listed twice."""
+        tui, buf = make_tui()
+        with mock.patch(
+            "python_agent_harness.tui.input._custom_slash_commands", return_value=["/plan"]
+        ):
+            tui.console.print(tui._banner())
+        out = buf.getvalue()
+        row = next(line for line in out.splitlines() if "/plan" in line)
+        self.assertEqual(row.count("/plan"), 1, row)
+
+    def test_banner_stacks_labels_when_the_label_column_would_starve_values(self):
+        """On a very narrow terminal the label column is dropped: side by
+        side, the values got no room at all (labels truncated, content
+        gone), so each label gets its own line above its value."""
+        tui, buf = make_tui()
+        tui.console.width = 30
+        tui.console.print(tui._banner())
+        out = buf.getvalue()
+        lines = [line.strip().strip("│").strip() for line in out.splitlines()]
+        for label in ("commands", "input", "keys", "attach", "project"):
+            self.assertIn(label, lines, f"{label} not alone on its row:\n{out}")
+        # the values are still rendered (a stacked label must not be the
+        # whole row)
+        self.assertIn("/plan", out)
+        self.assertIn("/explain", out)
+        self.assertIn("/tmp/fakeproj", out)
+        for line in out.splitlines():
+            self.assertLessEqual(cell_len(line), 30, line)
+
+    def test_banner_survives_an_unresolvable_home_directory(self):
+        """No $HOME and no passwd entry (a locked-down container):
+        ``Path.home()`` raises RuntimeError, and the banner runs on the
+        startup path — it must fall back to the full project path
+        instead of killing the TUI."""
+        tui, buf = make_tui()
+        with (
+            mock.patch.dict(os.environ, {}, clear=True),
+            mock.patch("pwd.getpwuid", side_effect=KeyError("no passwd entry")),
+        ):
+            tui.console.print(tui._banner())
+        self.assertIn("/tmp/fakeproj", buf.getvalue())
+
+    def test_banner_values_are_not_parsed_as_markup(self):
+        """Every banner value is a Text: rich parses a plain-string table
+        cell as markup, so one bracket in a value would raise MarkupError
+        from the render thread.  A command name cannot carry brackets
+        today, but the row must not depend on that."""
+        tui, buf = make_tui()
+        with mock.patch("python_agent_harness.tui.input.SLASH_COMMANDS", ["/plan", "/weird[/tmp]"]):
+            tui.console.print(tui._banner())
+        self.assertIn("/weird[/tmp]", buf.getvalue())
+
+    def test_banner_renders_every_startup_warning_with_one_label(self):
+        """Several warnings share a single "warning" label: only the first
+        carries it, the rest still show (and in stacked mode they still
+        render, unlabelled, instead of vanishing)."""
+        warnings = ["alpha-fault", "beta-fault", "gamma-fault"]
+        for width in (100, 30):  # side-by-side and stacked layouts
+            tui, buf = make_tui()
+            tui.console.width = width
+            tui.session.startup_warnings.extend(warnings)
+            tui.console.print(tui._banner())
+            out = buf.getvalue()
+            self.assertEqual(out.count("warning"), 1, f"width={width}:\n{out}")
+            for warning in warnings:
+                self.assertIn(warning, out, f"width={width}:\n{out}")
+
+    def test_banner_sanitizes_command_names_that_come_from_file_names(self):
+        """Custom command names are file stems from the commands
+        directory -- a prompt file checked out of a repo is untrusted
+        input, so a name carrying an OSC sequence must not reach the
+        terminal (it could retitle the window or write OSC 52)."""
+        tui, buf = make_tui()
+        with mock.patch(
+            "python_agent_harness.tui.input._custom_slash_commands",
+            return_value=["/evil\x1b]0;pwned\x07"],
+        ):
+            tui.console.print(tui._banner())
+        out = buf.getvalue()
+        self.assertIn("/evil", out)
+        self.assertNotIn("pwned", out)
+        self.assertNotIn("\x1b", out)
+
+    def test_banner_markup_survives_warnings_with_brackets(self):
+        """A warning carrying markup characters must not raise (it used
+        to be interpolated into a markup string)."""
+        tui, buf = make_tui()
+        tui.session.startup_warnings.append("MCP [ghost]: notes[/draft].md unreadable")
+        tui.console.print(tui._banner())
+        self.assertIn("notes[/draft].md unreadable", buf.getvalue())
 
     # ------------------------------------------------------------------
     # _start_agent / run loops

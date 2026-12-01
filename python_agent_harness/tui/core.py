@@ -19,10 +19,8 @@ from collections.abc import Callable
 from typing import Any
 
 from prompt_toolkit.history import FileHistory
-from rich import box
 from rich.console import Console
 from rich.live import Live
-from rich.panel import Panel
 from rich.text import Text
 
 from ..core.models import Message
@@ -298,29 +296,8 @@ class Tui(RenderMixin, InputMixin, CommandMixin):
     # main loop
     # ------------------------------------------------------------------
     def run(self) -> None:
-        self.console.print(
-            Panel(
-                Text.from_markup(
-                    "[bold]Commands:[/bold] /plan /build /init /review /explain "
-                    "/compact /save /summary /sessions /restore /new /model /agent /help /exit\n\n"
-                    "Ctrl-C cancels the current execution (the app stays open); "
-                    "Ctrl-D or /exit quits.\n"
-                    "Type a message — Enter for a new line, Esc then Enter "
-                    "(or Alt+Enter) to submit. Up/Down recall history.\n"
-                    "Use @path to attach files (e.g. @screenshot.png, @README.md).\n\n"
-                    "[dim]Type [bold]/help[/bold] for the full command reference.[/dim]"
-                ),
-                title="[bold cyan]python-agent-harness — interactive AI coding agent[/bold cyan]",
-                border_style="cyan",
-                box=box.ROUNDED,
-            )
-        )
-        if config.LLM_LOG_ENABLED:
-            self.console.print(
-                f"[dim]LLM logs: {safe_markup(self._controller.client.log_path)}[/dim]"
-            )
-        for warning in self._controller.startup_warnings:
-            self.console.print(f"[yellow]warning: {safe_markup(warning)}[/yellow]")
+        self.console.print(self._banner())
+        self.console.print()
         consecutive_errors = 0
         while True:
             try:

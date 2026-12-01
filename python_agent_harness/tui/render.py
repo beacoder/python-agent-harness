@@ -8,10 +8,12 @@ Todos panel, and scrollback dump rendering.
 from __future__ import annotations
 
 import math
+import os
 import re
 import time
 from typing import TYPE_CHECKING, Any
 
+from rich import box
 from rich._wrap import divide_line
 from rich.cells import cell_len
 from rich.console import Console, Group
@@ -273,6 +275,126 @@ class RenderMixin:
     # ------------------------------------------------------------------
     # rendering
     # ------------------------------------------------------------------
+    def _banner(self) -> Panel:
+        """Startup banner: what this build is and how to drive it.
+
+        Two columns (dim key, value) so every hint group wraps under its
+        own label instead of under the panel border, which used to split
+        sentences mid-phrase ("Up/Down recall | history").  On a terminal
+        too narrow for a label column the labels move onto their own
+        line: side by side they would leave the values no room at all.
+
+        The command list is DERIVED from the runnable set instead of
+        being hand-typed: the old literal had already drifted (``/clear``
+        missing, ``/explain`` hardcoded although it is a custom command
+        that disappears with ``prompts/commands/explain.md``).
+
+        Startup warnings and the LLM log path are rendered INSIDE the
+        frame: printed outside it they were the only startup output that
+        did not share the banner's width and styling, and a long MCP
+        error wrapped to the terminal edge as an unstyled wall of text.
+        """
+        from .. import __version__
+        from .input import SLASH_COMMANDS, _custom_slash_commands
+
+        # Every displayed string goes through sanitize_terminal: the
+        # custom part of this list comes from FILE NAMES in the commands
+        # directory, and a prompt file checked out of a repo is untrusted
+        # input -- a name carrying an OSC/CSI sequence would reach the
+        # terminal raw and retitle the window or write the clipboard.
+        commands = [sanitize_terminal(name) for name in SLASH_COMMANDS]
+        for name in _custom_slash_commands(self._controller.configured_command_paths):
+            name = sanitize_terminal(name)
+            if name and name not in commands:
+                commands.append(name)
+
+        project = sanitize_terminal(str(self._controller.project_dir))
+        # expanduser, not Path.home(): Path.home() RAISES RuntimeError
+        # when neither $HOME nor a passwd entry resolves, and this runs on
+        # the startup path -- a HOME-less container would die instead of
+        # just showing the full path.  expanduser leaves "~" untouched in
+        # that case, which the guard below then treats as "no shortening".
+        home = os.path.expanduser("~")
+        if home not in ("", "~") and (project == home or project.startswith(home + os.sep)):
+            project = "~" + project[len(home) :]
+        logs = ""
+        if config.LLM_LOG_ENABLED:
+            logs = sanitize_terminal(str(self._controller.client.log_path or ""))
+        # Every VALUE is built as Text: rich parses a plain-string table
+        # cell as markup, so one bracket in a value (a warning naming
+        # notes[/draft].md) raised MarkupError from the render thread and
+        # killed the TUI.  Same convention as _todos_panel.
+        rows: list[tuple[str, Text]] = [
+            ("commands", Text(" ".join(commands))),
+            (
+                "input",
+                Text("Enter newline · Esc+Enter or Alt+Enter submit · Tab complete · ↑↓ history"),
+            ),
+            ("keys", Text("Ctrl-C cancels the running task · Ctrl-D or /exit quits")),
+            ("attach", Text("@path image/text file · @https://… web image")),
+            ("project", Text(project, no_wrap=True, overflow="ellipsis")),
+        ]
+        if logs:
+            rows.append(("logs", Text(logs, no_wrap=True, overflow="ellipsis")))
+        for index, warning in enumerate(self._controller.startup_warnings):
+            rows.append(
+                ("warning" if index == 0 else "", Text(sanitize_terminal(warning), style="yellow"))
+            )
+
+        width = getattr(self.console, "width", None) or 80
+        panel_width = min(width, 96)
+        label_width = max(cell_len(label) for label, _ in rows)
+        # Cells the label column and the frame eat before the value column
+        # gets anything: 2 borders, 2 panel padding (1 each side) and the
+        # grid's 2-cell column padding.  Below 24 cells of value room the
+        # labels take their own line -- side by side, a long label would
+        # leave the value a couple of cells and wrap it into confetti.
+        stacked = panel_width - (label_width + 6) < 24
+        if stacked:
+            grid = Table.grid()
+            for label, value in rows:
+                if label:
+                    grid.add_row(Text(label, style="dim"))
+                grid.add_row(value)
+        else:
+            grid = Table.grid(padding=(0, 2))
+            grid.add_column(style="dim", no_wrap=True, justify="right")
+            grid.add_column()
+            for label, value in rows:
+                grid.add_row(Text(label), value)
+        # Rich CUTS a title that does not fit on the border (no ellipsis,
+        # so a 20-cell terminal showed "python-agent-harness 1."), and a
+        # title clipped mid-word is worse than a shorter one: pick the
+        # longest variant that fits, and drop it where even the name
+        # alone would be cut.  The -6 is rich's budget: 2 border cells,
+        # the space it pads each side of a title with, and 2 more so the
+        # border never starts with the title.
+        title: Text | None = None
+        for candidate in (
+            f"python-agent-harness {__version__} — interactive AI coding agent",
+            f"python-agent-harness {__version__}",
+            "python-agent-harness",
+        ):
+            if panel_width - 6 >= cell_len(candidate):
+                title = Text(candidate, style="bold cyan")
+                break
+        # A subtitle is drawn over the bottom border: below this width it
+        # would be cut mid-word ("/help for the full command re") and the
+        # /help hint is useless anyway once the commands row lists it.
+        subtitle = (
+            Text("/help for the full command reference", style="dim") if panel_width >= 60 else None
+        )
+        return Panel(
+            grid,
+            title=title,
+            subtitle=subtitle,
+            subtitle_align="right",
+            border_style="cyan",
+            box=box.ROUNDED,
+            padding=(0, 1),
+            width=panel_width,
+        )
+
     def _build_history_rows(self, full: bool = False) -> list[Any]:
         """Rows for the stored conversation (messages + todos). No stream.
 
