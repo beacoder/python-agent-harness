@@ -1422,13 +1422,11 @@ class TestModelSwitching(unittest.TestCase):
                 "glm": {"model": "glm-model"},
             }
         )
-        # Add some conversation history
         session.last_messages = [
             Message(role="user", content="Hello"),
             Message(role="assistant", content="Hi there!"),
         ]
 
-        # Switch model
         success, _ = session.switch_model("deepseek")
         self.assertTrue(success)
 

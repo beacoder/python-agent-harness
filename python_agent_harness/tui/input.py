@@ -82,10 +82,9 @@ SLASH_COMMANDS = [
     "/help",
     "/exit",
 ]
-# NOTE: custom commands (/explain, ...) are NOT listed here — they are
-# discovered from the bundled prompts/commands/ directory plus the
-# configured one (paths.command_paths) so the completion listing matches
-# what is actually runnable, see _custom_slash_commands.
+# NOTE: custom commands (/explain, ...) are NOT listed here: they are
+# discovered from the prompts/commands/ directories at runtime, see
+# _custom_slash_commands.
 
 
 def _custom_slash_commands(commands_dirs: PathsArg = None) -> list[str]:
@@ -173,7 +172,6 @@ def _make_prompt_session(
             **kwargs,
         )
     except Exception:
-        # No console available (headless CI): use a no-op output.
         from prompt_toolkit.output import DummyOutput
 
         return PromptSession(
@@ -294,9 +292,7 @@ class UiQuestion:
         self.multiple = multiple
         self.options = [_option_label(o) for o in (options or [])]
         self.custom = custom
-        # keyed choices (e.g. ["y", "n"] for a confirm): render the
-        # options as a keyed list and resolve typed keys to labels,
-        # instead of the numbered-list style of the Question tool
+        # keyed choices (e.g. y/n confirm) instead of the numbered list
         self.keys = keys or []
         self.answer: str | None = None
         self.event = threading.Event()
@@ -390,8 +386,6 @@ class InputMixin:
         )
 
     def _read_multiline(self) -> str | None:
-        # Text typed while a run held the terminal (mouse reporting on)
-        # is offered as the default buffer content rather than dropped.
         default = self._pending_default()
         try:
             with _safe_patch_stdout():
@@ -399,7 +393,6 @@ class InputMixin:
                     self._input_prompt(), multiline=True, default=default
                 )
         except EOFError:
-            # Ctrl-D: quit
             return None
         except KeyboardInterrupt:
             # Ctrl-C: cancel this input, stay in the app
@@ -419,11 +412,6 @@ class InputMixin:
         typed = getattr(self, "_typed_during_run", "")
         if typed:
             self._typed_during_run = ""
-        # Leading blank lines never matter; leading spaces only go in
-        # front of a "/command" (they would hide it from dispatch), so
-        # pasted indented code keeps its first line's indentation.  At
-        # the end only line breaks go -- a trailing space is part of a
-        # sentence the user goes on typing.
         lines = typed.split("\n")
         while lines and not lines[0].strip():
             lines.pop(0)
@@ -477,8 +465,7 @@ class InputMixin:
         options = q.options or []
         keys = q.keys or []
         if keys and options and len(keys) == len(options):
-            # keyed choices (e.g. y/n confirm): type the key to pick —
-            # same list look as the Question tool, keys instead of numbers
+            # keyed choices: type the key to pick
             self.console.print(Text(prompt_text))
             for key, opt in zip(keys, options, strict=True):
                 line = Text(f"  {sanitize_terminal(str(key))}) ", style="cyan")
@@ -490,7 +477,6 @@ class InputMixin:
             self.console.print(f"[dim]{hint}[/dim]")
             prompt = "> "
         elif options:
-            # option labels get a numbered list: type the number to pick
             self.console.print(Text(prompt_text))
             for i, opt in enumerate(options, 1):
                 line = Text(f"  {i}) ", style="cyan")

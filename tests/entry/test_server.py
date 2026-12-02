@@ -480,8 +480,6 @@ class TestAnswer(ServerTestBase):
             # in-memory stream once the run thread is up
             server.inp.write(json.dumps({"op": "submit", "prompt": "q", "run_id": "r1"}) + "\n")
             server.inp.seek(0)
-            # serve_forever blocks on readline; use a fake stdin that
-            # returns the pending-submit then answers once asked
             raise AssertionError("placeholder")  # pragma: no cover
 
         # Simpler: submit via op (spawns thread), then feed answer/cancel
@@ -1142,8 +1140,6 @@ class StragglerFencingTests(ServerTestBase):
         self._wait_idle(server)
         results = _of_type(_lines(server.out), "result")
         self.assertEqual([r["run_id"] for r in results], ["r1", "r2"])
-
-    # -- helpers ---------------------------------------------------------
 
     def _capture_view(self, server: AgentServer):
         """The view of the run that just finished (detach clears it)."""

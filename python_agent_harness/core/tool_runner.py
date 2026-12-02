@@ -23,20 +23,17 @@ NIL_RESULT_PLACEHOLDER = (
     "Error: tool produced no result (it may have been interrupted or failed to return)."
 )
 
-# Upper bound on threads spawned for a parallel readonly round.  The
-# round size is driven by model output (a single response can emit
-# dozens of Read/Grep calls), so cap peak concurrency to avoid a
-# thread explosion; the pool still drains every call, just fewer at a
-# time.
+# Upper bound on threads spawned for a parallel readonly round: the
+# round size is driven by model output (one response can emit dozens of
+# Read/Grep calls), so cap peak concurrency to avoid a thread explosion.
 MAX_PARALLEL_READONLY = 8
 
 
 def sanitize_tool_result(result: object) -> str:
     """Sanitize a tool result for the model.
 
-    - str (incl. empty) kept as-is
-    - None -> error placeholder (backends reject JSON null content)
-    - anything else -> str()
+    A str (incl. empty) is kept as-is; None becomes an error placeholder
+    (backends reject JSON null content); anything else is stringified.
     """
     if result is None:
         return NIL_RESULT_PLACEHOLDER
@@ -75,7 +72,6 @@ class ToolRunner:
                 )
         if not isinstance(args, dict):
             args = {}
-        # Validate required parameters from the tool schema
         tool = loop.session.registry.get(call.name)
         if tool is not None:
             required = tool.parameters.get("required", [])
@@ -125,9 +121,8 @@ class ToolRunner:
         (Read, Edit, Glob, ...) execute ONE AT A TIME, in call order;
         asynchronous tools (Bash, Agent — those whose ``run`` returns a
         ``PendingToolResult``) are dispatched in line and run
-        concurrently in the background, their results awaited
-        afterwards, again in original call order.  Delivery happens
-        later, in original tool-call order, by the caller.
+        concurrently in the background, their results awaited afterwards
+        in original call order.  Delivery happens later, by the caller.
 
         When every call in the round is readonly (``Tool.is_readonly``),
         the round is dispatched concurrently via a thread pool:
@@ -147,15 +142,13 @@ class ToolRunner:
             return
         async_calls: list[tuple[ToolCall, PendingToolResult]] = []
         for p in calls:
-            # A cancel landing while a call is still QUEUED must skip
-            # it (tools have side effects): the sequential loop checks
-            # before every call, so a call that has not started yet must
-            # not run after Ctrl-C.
+            # A cancel landing while a call is still QUEUED must skip it
+            # (tools have side effects).
             if loop._is_cancelled():
                 results[p.id] = "Error: tool call cancelled (user aborted the run)."
                 continue
-            # Notify the TUI which tool is currently executing so the
-            # status bar can show the active tool name beside the spinner.
+            # Notify the TUI which tool is executing so the status bar can
+            # show the active tool name beside the spinner.
             if loop.top_level:
                 loop.session.notify("tool_running", p.name)
             start = time.monotonic()
@@ -198,9 +191,6 @@ class ToolRunner:
 
         Used only when every call is readonly.  Each tool runs in its
         own thread; results are collected in original call order.
-        Cancel is checked before dispatching (a call that has not
-        started yet is skipped); a call already running cannot be
-        stopped, but its result stays local to the (dead) run.
         """
         loop = self.loop
         futures: dict[str, Any] = {}
@@ -226,10 +216,10 @@ class ToolRunner:
                     results[p.id] = sanitize_tool_result(result)
 
     def _exec_one(self, p: ToolCall) -> str | PendingToolResult:
-        """Execute one tool call and return its raw result.
+        """Execute one tool call, recording its elapsed time.
 
-        Thin wrapper around ``loop._execute_tool_call`` that records
-        elapsed time on the call object.  Used by ``_run_parallel``.
+        Thin wrapper around ``loop._execute_tool_call`` used by
+        ``_run_parallel``.
         """
         loop = self.loop
         start = time.monotonic()
@@ -290,9 +280,9 @@ class ToolRunner:
                 loop.pending = []
                 return
             loop._deliver_tool_result(p, results[p.id])
-            # Notify per-tool so the TUI rebuilds history progressively
-            # (each tool result appears as soon as it is committed to
-            # the conversation, instead of all at once at the end)
+            # Notify per-tool so the TUI rebuilds history progressively:
+            # each result appears as soon as it is committed, not all at
+            # once at the end.
             if loop.top_level:
                 loop.session.notify("tools")
         loop.pending = []

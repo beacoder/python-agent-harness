@@ -373,17 +373,14 @@ class AgentLoop:
     def _run_tools(self, calls: list[ToolCall], results: dict[str, str]) -> None:
         """Run CALLS in model-emitted order, filling RESULTS.
 
-        See ToolRunner.run_tools for the full contract (gptel-style
-        sync one-at-a-time / async concurrent dispatch, cancel
-        semantics).
+        See ToolRunner.run_tools for the dispatch and cancel semantics.
         """
         self._tool_runner.run_tools(calls, results)
 
     def _execute_pending(self) -> None:
         """TOOL state: run the round's pending tool calls.
 
-        See ToolRunner.execute_pending (sync one-at-a-time,
-        async-concurrent dispatch, cancel semantics).
+        See ToolRunner.execute_pending.
         """
         self._tool_runner.execute_pending()
 
@@ -431,8 +428,6 @@ class AgentLoop:
             # not inherit (or clear) the parent's deadline.
             self._local.deadline = time.monotonic() + self.timeout
         try:
-            # The machine starts directly in WAIT — an asynchronous
-            # INIT state is not needed for the synchronous driver.
             # Each step runs the current state's handler first (routing
             # needs the info flags the handler just set), then routes
             # via the transition table; the driver stops only once a
@@ -548,17 +543,9 @@ class AgentLoop:
                         return
                     # Compaction failed (empty summary, no reducible
                     # prompts, or an exception -- see ContextManager.
-                    # compact): the history is unchanged, so without a
-                    # guard the next WAIT round sees the same
-                    # above-trigger ratio and compacts again, re-billing
-                    # the summary request every round for nothing.
-                    # Remember the current ratio as the floor -- reusing
-                    # the same mechanism as the "still above trigger
-                    # after a successful compaction" case above -- so
-                    # the guard below suppresses re-compaction until the
-                    # context grows meaningfully past it, at which point
-                    # a retry is warranted (the conversation really did
-                    # grow) rather than a no-op loop.
+                    # compact): the history is unchanged, so without the
+                    # floor the next round would see the same ratio and
+                    # re-bill the summary request every round for nothing.
                     self._compaction_floor = ratio
             else:
                 self._compaction_floor = None
@@ -581,12 +568,10 @@ class AgentLoop:
             tools = session.tool_specs(
                 exclude=config.SUBAGENT_EXCLUDED_TOOLS if not self.top_level else ()
             )
-            # sub-agent runs use their own LLM when one is configured
-            # (a per-invocation clone of session.subagent_client,
-            # mirroring gptel-agent-harness-subagent-model);
-            # everything unset inherits the main agent's settings, so
-            # the sub-agent path is identical when no separate LLM is
-            # configured
+            # sub-agent runs use their own LLM when configured (a
+            # per-invocation clone of session.subagent_client, mirroring
+            # gptel-agent-harness-subagent-model); unset values inherit
+            # the main agent's settings
             if self.top_level:
                 client = session.client
                 temperature = session.temperature
@@ -662,11 +647,9 @@ class AgentLoop:
             if self.top_level:
                 session.notify("usage", snapshot)
 
-        # persist the assistant response in the conversation history
-        # (text and/or tool calls) so later turns and the UI see it;
-        # always append to maintain role alternation — a missing
-        # assistant message before a nudge creates consecutive user
-        # messages which some APIs reject with a 400 error.
+        # always append, even when empty, to maintain role alternation:
+        # a missing assistant message before a nudge creates consecutive
+        # user messages, which some APIs reject with a 400 error.
         self.messages.append(assistant)
         if (
             (assistant.text().strip() or assistant.tool_calls)
@@ -689,14 +672,12 @@ class AgentLoop:
         table routes ABRT on cancel and TRET otherwise."""
         self.pending = list(self.info["tool_calls"])
         self.supervisor.reset_nudges()
-        # Notify the TUI that tool execution is starting: this clears
-        # the stale stream text (which duplicates the now-committed
-        # assistant message) and shows which tools are about to run,
-        # so the display stays alive instead of appearing frozen.
+        # Notify the TUI that tool execution starts: this clears the
+        # stale stream text (which duplicates the now-committed
+        # assistant message) so the display does not look frozen.
         # Mirror messages first so the history includes the assistant
-        # message (with tool calls) — without this the text would
-        # briefly vanish between stream-clear and the first tool
-        # result delivery.
+        # message — without this the text would briefly vanish between
+        # stream-clear and the first tool result delivery.
         if self.top_level:
             self.session.last_messages = list(self.messages)
             names = [tc.name for tc in self.pending]
@@ -781,8 +762,6 @@ class AgentLoop:
         self.result = None
 
     # -- handler registry ------------------------------------------------
-    # Every state has a handler; the terminal ones (DONE/ERRS/ABRT)
-    # record self.result, and the driver stops once one is entered.
     HANDLERS = {
         WAIT: _handle_wait,
         TOOL: _handle_tool,
@@ -881,11 +860,6 @@ class Supervisor:
 
         Returns True to inject a nudge and run another round; False to
         let the loop terminate.
-
-        Handles:
-        - compaction in progress -> never nudge, let the loop terminate
-        - terminal response on an agentic top-level loop with nudge
-          budget left and no pending tool calls -> nudge
         """
         if self.session.compacting:
             return False

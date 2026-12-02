@@ -8,15 +8,14 @@ from __future__ import annotations
 
 import re
 
-# the completion-check filter: a FINAL CHECK header followed by the
+# The completion-check filter: a FINAL CHECK header followed by the
 # Goal/Status/Evidence labels (anywhere in the block, any lines).
 #
 # Models reformat the block from task-completion-rules.md freely, so the
-# pattern must tolerate markdown decoration.  Seen in the wild:
-# "[FINAL CHECK]", "**[FINAL CHECK]**", "## Final Check", and labels as
-# "Goal:", "**Goal:**" or "**Goal**:" (colon outside the emphasis) —
-# the last variant has no literal "Goal:" in it, which is what made the
-# old literal pattern miss and leak the block into the panel.
+# pattern must tolerate markdown decoration: "[FINAL CHECK]",
+# "**[FINAL CHECK]**", "## Final Check", and labels as "Goal:",
+# "**Goal:**" or "**Goal**:" — the last has no literal "Goal:", which is
+# what made the old literal pattern miss and leak the block into the panel.
 #
 # The header must be bracketed or start its own line: that keeps prose
 # like "let me do the final check" from truncating a real reply.

@@ -124,7 +124,6 @@ class TestPatchHelpers(unittest.TestCase):
         diff = "@@ -1,9 +1,9 @@\n a\n-b\n+B\n c\n"
         fixed = _fix_patch_headers(diff)
         self.assertIn("@@ -1,3 +1,3 @@", fixed)
-        # Body is preserved verbatim.
         self.assertIn(" a\n-b\n+B\n c\n", fixed)
 
     def test_fix_patch_headers_multiple_hunks(self):
@@ -184,7 +183,6 @@ class TestPatchHelpers(unittest.TestCase):
         self.assertIn("@@ -1,2 +1,2 @@", fixed)
 
     def test_fix_patch_headers_passes_through_headerless_counts(self):
-        # A header without explicit counts is left untouched.
         diff = "@@ -1 +1 @@\n a\n"
         self.assertEqual(_fix_patch_headers(diff), diff)
 
@@ -1117,7 +1115,6 @@ class TestWriteTool(unittest.TestCase):
             ctx, sess = make_ctx()
             result = Write().run({"path": d, "filename": "new.txt", "content": "hi\n"}, ctx)
             self.assertIn("Created file", result)
-            # a brand-new file is shown as an all-added diff
             self.assertEqual(len(sess.recorded_diffs), 1)
             self.assertIn("+hi", sess.recorded_diffs[0])
 
@@ -1207,7 +1204,6 @@ class TestSpoolDirAndTruncate(unittest.TestCase):
 
         with mock.patch.dict(os.environ, {"TMPDIR": "/custom/tmp"}, clear=True):
             result = fs._spool_dir()
-            # just check it's a valid path containing "custom" and "tmp"
             self.assertIn("custom", result)
             self.assertIn("tmp", result)
 

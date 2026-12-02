@@ -667,18 +667,10 @@ def compacted_messages(summary: str, prompts: list[str], resume: bool = False) -
 
 
 # ---- custom agent discovery -----------------------------------------------
-# Agent prompt files are markdown files (``*.md``) in the bundled
-# ``prompts/agents/`` directory and, when configured, in
-# ``paths.agent_paths`` too (configured names override bundled ones).
-# Each file becomes a switchable agent profile
-# available via the ``/agent`` TUI command.  The file's stem (e.g.
-# ``reviewer.md`` → ``reviewer``) is the agent name; an optional YAML
-# frontmatter ``name:`` can override it, and an optional
-# ``exclude_tools:`` list restricts which tools the agent sees (an
-# entry matches by exact name, glob pattern, or ``__``-delimited
-# prefix, e.g. ``mcp__git`` or ``mcp__git__*``).  The built-in
-# ``default`` agent (``prompts/agent.md``) is always available and
-# cannot be overridden by a file in these directories.
+# Agent prompt files (``*.md``) live in the bundled ``prompts/agents/``
+# directory and, when configured, in ``paths.agent_paths`` (configured
+# names override bundled ones).  See ``discover_agents`` for the naming
+# and ``exclude_tools`` rules.
 
 
 def _agent_frontmatter(path: Path) -> dict[str, Any]:

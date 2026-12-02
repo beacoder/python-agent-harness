@@ -1,8 +1,7 @@
 """Slash command handling for the TUI.
 
-Contains the CommandMixin with all slash command dispatch, session
-command execution (/init /review /explain), /model switching,
-/compact, /summary, /sessions, /restore, /new, and session body parsing.
+The CommandMixin: dispatch plus the session, model, agent and restore
+commands' implementations.
 """
 
 from __future__ import annotations
@@ -343,14 +342,12 @@ class CommandMixin:
             ),
         )
         if self.conversation_history or self._controller.last_messages:
-            # The commands' kickoffs ("Proceed with the task described
-            # in your instructions.") assume a fresh conversation: the
-            # task lives only in the system prompt.  Mid-conversation
-            # that reads as a continuation of the previous — already
-            # finished — task, so the model keeps working on the old
-            # one instead of the command's.  Anchor the new task by
-            # naming the command (and target) and marking the earlier
-            # conversation as background context only.
+            # The commands' kickoffs ("Proceed with the task described in
+            # your instructions.") assume a fresh conversation, so
+            # mid-conversation the model reads them as a continuation of
+            # the previous — already finished — task.  Anchor the new task
+            # by naming the command and marking the earlier conversation
+            # as background context only.
             target = f": {extra}" if extra else ""
             kickoff = (
                 f"{kickoff.strip()}\n\n"
@@ -399,10 +396,9 @@ class CommandMixin:
 
                 restore = _restore
         self.console.print(f"[cyan]/{safe_markup(name)}: {safe_markup(kickoff.strip())}[/cyan]")
-        # Parse @file references in the kickoff (e.g. "/review @diff.patch"
-        # or "/explain @client.py"): images become ImagePart attachments,
-        # text files become TextPart attachments, and the @path token is
-        # stripped from the text.  Validation errors are shown to the user.
+        # Parse @file references in the kickoff (e.g. "/review @diff.patch"):
+        # images become ImagePart attachments, text files TextPart ones, and
+        # the @path token is stripped from the text.
         cleaned_kickoff, attachments, errors = parse_at_references(
             kickoff, str(self._controller.project_dir)
         )
@@ -538,15 +534,12 @@ class CommandMixin:
             self.console.print(f"[red]{safe_markup(e)}[/red]")
 
     def _model_list_names(self) -> list[str]:
-        """Names shown by /model: the original default model (as
-        ``default``) followed by every configured profile.
+        """Names shown by /model: ``default`` plus every configured profile.
 
-        ``default`` always restores the main ``llm`` settings the
-        session started with, so the original model stays reachable
-        after switching to profiles — and the listing count stays
-        stable across switches.  Used by both the listing and the
-        numbered-selection paths so the numbers always match what was
-        displayed.
+        ``default`` always restores the main ``llm`` settings the session
+        started with, so the original model stays reachable and the
+        listing count stays stable across switches.  Used by both the
+        listing and the numbered-selection paths so the numbers match.
         """
         return ["default", *sorted(self._controller.model_profiles.keys())]
 
@@ -955,7 +948,6 @@ class CommandMixin:
 
         apply_saved_session(self._controller, saved, report)
         self._reset_round_state()
-        # Round timestamps keep the dump separators' HH:MM:SS times.
         self._round_times = list(saved.round_times)
         # The restored session belongs to the saved project: switch the
         # input history (Up/Down recall) to that project's file too, so

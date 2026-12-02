@@ -419,7 +419,6 @@ def parse_saved_body(body: str) -> list:
             continue
         current_lines.append(unescape_role_header(line))
 
-    # flush the last block
     if current_role is not None and current_role not in ("tool", "system"):
         _flush(current_role, current_lines)
 
@@ -440,11 +439,9 @@ def find_session_by_title(query: str) -> str | None:
         basename_lower = basename.lower()
         if basename_lower == query_lower or basename_lower == query_lower + ".md":
             return f
-        # substring match against the filename
         name_part = basename[:-3] if basename.endswith(".md") else basename
         if query_stem in name_part.lower():
             return f
-        # match against the derived title
         title = title_from_filename(f)
         if title and query_stem in title.lower():
             return f

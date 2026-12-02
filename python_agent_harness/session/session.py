@@ -41,11 +41,10 @@ def find_skill_dirs(project_dir: str, configured: config.PathsArg = None) -> lis
     """Locate the skill directories, in search order.
 
     Every existing directory in *configured* (``paths.skill_paths`` in the
-    config file) is used, in the order given.  When none of them exists,
-    fall back to the project's own ``skills/`` directory.  Any other
-    location must be configured explicitly — no path outside the project
-    is discovered implicitly.  Configured entries are ``~``-expanded and
-    made absolute, like the agent/command directories.
+    config file) is used, in the order given; when none exists, fall back
+    to the project's own ``skills/`` directory.  No path outside the
+    project is discovered implicitly, and configured entries are
+    ``~``-expanded and made absolute.
     """
     dirs = [d for d in config.resolve_dirs(configured) if os.path.isdir(d)]
     if dirs:
@@ -58,11 +57,10 @@ def find_context_dirs(project_dir: str, configured: config.PathsArg = None) -> l
     """Locate the context directories, in search order.
 
     Every existing directory in *configured* (``paths.context_paths`` in
-    the config file) is used, in the order given.  When none of them
-    exists, fall back to the project's own ``contexts/`` directory.  Any
-    other location must be configured explicitly — no path outside the
-    project is discovered implicitly.  Configured entries are
-    ``~``-expanded and made absolute, like the agent/command directories.
+    the config file) is used, in the order given; when none exists, fall
+    back to the project's own ``contexts/`` directory.  No path outside
+    the project is discovered implicitly, and configured entries are
+    ``~``-expanded and made absolute.
     """
     dirs = [d for d in config.resolve_dirs(configured) if os.path.isdir(d)]
     if dirs:
@@ -210,7 +208,6 @@ class Session:
         self._last_save_len: int = 0
         self.last_messages: list = []
         self.cancel_event = threading.Event()
-        # Named LLM profiles for runtime switching via /model command
         self.model_profiles: dict[str, dict] = model_profiles or {}
         # Resolved main llm settings (base for /model switching): a
         # model profile's unset keys inherit these values, so switching
@@ -250,7 +247,6 @@ class Session:
         # from concurrent sub-agent loops.
         self.usage_totals: dict = {"input": 0, "output": 0, "rounds": 0, "_lock": threading.Lock()}
         self._skill_dirs: list[str] = self._find_skill_dirs()
-        # (skill_dirs, index) cache, rebuilt when _skill_dirs changes
         self._skill_index_cache: tuple[tuple[str, ...], dict[str, tuple[str, str]]] | None = None
 
         # TUI hooks (overridden by the UI)
@@ -553,8 +549,8 @@ class Session:
             for t in todos:
                 if isinstance(t, dict):
                     item = dict(t)
-                    # coerce non-str fields: the panel does dict lookups
-                    # and str() rendering on the main thread every frame
+                    # coerce non-str fields: the panel renders them on the
+                    # main thread every frame
                     if "content" in item and not isinstance(item["content"], str):
                         item["content"] = str(item["content"])
                     if "status" in item and not isinstance(item["status"], str):
@@ -722,10 +718,9 @@ class Session:
         if not config.AUTO_SAVE_SESSION:
             return
         # Debounce the full-conversation rewrite: auto_save runs after
-        # every round, but the file only needs refreshing when enough
-        # time has passed AND the conversation grew.  The growth check
-        # is on the message count (cheap) before the expensive
-        # _conversation_text serialization.
+        # every round, but the file only needs refreshing when enough time
+        # has passed AND the conversation grew (counted before the
+        # expensive _conversation_text serialization).
         now = time.monotonic()
         # getattr: test doubles built via __new__ skip __init__ and never
         # set the debounce state; treat a missing state as "never saved".
@@ -736,9 +731,6 @@ class Session:
                 len(messages) - getattr(self, "_last_save_len", 0)
                 >= config.AUTO_SAVE_MIN_GROWTH_MSGS
             )
-            # skip while inside the min interval and the conversation has
-            # not grown enough; a big round (grew) or the interval
-            # elapsing forces a save
             if elapsed < config.AUTO_SAVE_MIN_INTERVAL and not grew:
                 return
         self._do_save(messages)
@@ -821,13 +813,10 @@ class Session:
             # escaped: a body line that looks like a `**role**: ` block
             # header would otherwise split the message on restore
             body = escape_role_headers(m.text())
-            # Mark messages that contained image attachments: the image
-            # data itself cannot be persisted in the markdown format, so
-            # a placeholder notes what was attached.  The original source
-            # (file path or web URL) is recorded so a restored session
-            # can re-attach it.  On restore, the placeholder text
-            # survives so the user/agent knows an image was present but
-            # is no longer available.
+            # The image data itself cannot be persisted in the markdown
+            # format, so a placeholder notes what was attached and records
+            # the original source (file path or web URL) so a restored
+            # session can re-attach it.
             if isinstance(m.content, list):
                 image_count = sum(1 for p in m.content if isinstance(p, ImagePart))
                 if image_count:
@@ -929,11 +918,9 @@ class Session:
         self.cancel_event.set()
         self.cancel_generation += 1
         # A sub-agent streams on its own client when a separate LLM is
-        # configured — abort BOTH pools so a blocked sub-agent read is
-        # interrupted too (see Client.abort for why close() alone is
-        # not enough).  A shared client is aborted once; dedicated
-        # per-invocation sub-agent clones (see run_subagent) are each
-        # aborted so every in-flight sub-agent request is interrupted.
+        # configured, so abort every pool (see Client.abort for why
+        # close() alone is not enough): the main client, the shared
+        # sub-agent client, and each per-invocation sub-agent clone.
         clients = [self.client]
         if self.subagent_client is not self.client:
             clients.append(self.subagent_client)
@@ -996,11 +983,9 @@ class Session:
             return False, f"unknown model: {name} (available: {available})"
         else:
             profile = self.model_profiles[name]
-        # Effective settings: main llm config (resolved at session
-        # start) overlaid with the profile's own settings.  Profile
-        # keys that are set (not None) win; unset keys inherit the llm
-        # config, which itself falls back to the current session values
-        # for callers that don't pass llm_settings.
+        # Effective settings: the main llm config resolved at session
+        # start, overlaid with the profile's set (not None) keys; unset
+        # keys fall back to the current session values.
         merged = dict(self.llm_settings)
         current = {
             "base_url": self.client.base_url,
@@ -1127,13 +1112,9 @@ class Session:
             if self.run_generation != generation:
                 return False, "Compaction discarded: the session was reset."
             # The summary is part of the user turn (the original system
-            # prompt is passed separately and stays untouched), so it
-            # replaces the history as a user message — matching the
-            # elisp flow where the compacted summary is plain buffer
-            # text sent as the user prompt.  Every real user prompt
-            # (nudges and other harness-injected messages excluded) is
-            # preserved verbatim after the frame, so the model keeps
-            # the actual requests.
+            # prompt is passed separately and stays untouched), matching
+            # the elisp flow where the compacted summary is plain buffer
+            # text sent as the user prompt.
             self.last_messages = compacted_messages(summary, user_prompt_texts(messages))
             self.flush_auto_save(self.last_messages)
             self.notify("compact")

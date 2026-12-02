@@ -126,31 +126,27 @@ DEFAULT_TOOLS: list[str] = [
 
 # ---- tool output limits --------------------------------------------------------
 # Shared cap for tool results.  Bash truncates output to a head+tail at
-# this size; Read/Glob/Grep spill results larger than this to a temp
-# file (the model then Reads the file for the full content).  One
+# this size; Read/Glob/Grep spill larger results to a temp file.  One
 # definition, used by all tools, so the limits never drift apart.
 MAX_OUTPUT_CHARS = 20_000
 
 # ---- Bash tool timeout --------------------------------------------------------
 # Silence-based timeout: a command that produces no output for this
 # long (seconds) is killed (SIGTERM, then SIGKILL after 2s) and
-# reported as timed out.  Builds that keep printing are never affected
-# — only genuinely stuck commands surface.  None disables the check.
+# reported as timed out, so a build that keeps printing is never
+# affected.  None disables the check.
 BASH_TIMEOUT_SILENCE: float | None = 120.0
 # Optional absolute wall-clock cap (seconds): no command may run longer
 # than this regardless of output.  None disables the cap (default).
 BASH_TIMEOUT_MAX: float | None = None
 
 # Environment variables removed from every Bash command's environment
-# (case-insensitive fnmatch patterns over the variable NAME).  The child
-# would otherwise inherit the harness's whole environment, and a single
-# `printenv` would put API keys and cloud credentials into the model's
-# context (and the provider's logs).  Names listed in the config file's
-# ``bash.env_passthrough`` are kept regardless, and so are variables whose
-# value is an existing absolute path (a pointer to a credentials file, e.g.
-# GOOGLE_APPLICATION_CREDENTIALS, is not itself a secret) or a trivial
-# flag (0/1/true/false/...).  A denylist, not an allowlist: commands keep
-# PATH, toolchain, proxy and SSH-agent settings.
+# (case-insensitive fnmatch patterns over the variable NAME): a single
+# `printenv` would otherwise put API keys and cloud credentials into the
+# model's context and the provider's logs.  ``bash.env_passthrough`` and
+# variables whose value is an existing absolute path or a trivial flag
+# (0/1/true/false/...) are kept regardless.  A denylist, not an
+# allowlist: commands keep PATH, toolchain, proxy and SSH-agent settings.
 BASH_ENV_SECRET_PATTERNS: tuple[str, ...] = (
     "*API_KEY*",
     "*APIKEY*",
@@ -187,28 +183,24 @@ API_RETRY_BASE_DELAY = 1.0  # base backoff in seconds, doubled per attempt
 API_RETRY_MAX_DELAY = 30.0  # per-attempt backoff cap in seconds
 
 # Per-profile wall-clock budget (seconds) for the /model listing's health
-# probes.  The listing's total budget is
-# ``MODEL_HEALTH_TIMEOUT_PER_PROFILE * len(profiles)``: every profile is
-# probed in parallel, but a longer list is allowed to wait proportionally
-# longer for slow/cold-start backends.  Ctrl-C stops the wait and keeps
-# the results of the profiles already checked.
+# probes: the total budget is ``MODEL_HEALTH_TIMEOUT_PER_PROFILE *
+# len(profiles)``, since every profile is probed in parallel and a longer
+# list may wait proportionally longer.  Ctrl-C stops the wait and keeps
+# the results already checked.
 MODEL_HEALTH_TIMEOUT_PER_PROFILE = 3.0
 
 # HTTP status codes that should trigger auth-refresh (key re-read from
-# config/env) instead of being treated as transient retryable errors.
-# 401 is always included (standard "Unauthorized").  Some API gateways
-# return 502 or other 5xx codes when the backend auth token has expired
-# rather than a proper 401 — add those here so the client refreshes the
-# key instead of pointlessly retrying the same expired credential.
+# config/env) instead of being retried as transient errors.  401 is
+# always included; some API gateways return 502 when the backend token
+# has expired, so the client refreshes the key instead of pointlessly
+# retrying the same expired credential.
 AUTH_REFRESH_STATUS_CODES: list[int] = [401, 502]
 
 # ---- tool execution ----------------------------------------------------------
 SUBAGENT_MAX_ROUNDS = 60
-# Tool execution mirrors gptel's `gptel--handle-tool-use': synchronous
-# tools (Read, Edit, Glob, ...) run ONE AT A TIME in model-emitted
-# order; asynchronous tools (Bash, Agent) are dispatched in line and
-# run concurrently in the background, their results awaited afterwards
-# in original call order.
+# Tool execution: sync tools run ONE AT A TIME in model-emitted order,
+# async tools are dispatched in line and awaited in call order (gptel
+# parity — see ToolRunner.run_tools).
 # Tools a sub-agent must NOT see or call: it runs autonomously as a
 # one-shot task inside the parent's tool round, so it cannot spawn
 # further sub-agents (Agent), ask the user questions (Question), nor
@@ -734,14 +726,7 @@ def mask_secret(value: str | None) -> str:
 
 
 def _match_context_window(model: str) -> int | None:
-    """Match model name against CONTEXT_WINDOWS entries (substring match).
-
-    Args:
-        model: The model ID to match (e.g., "gpt-5-mini", "claude-3-opus")
-
-    Returns:
-        The context window size if matched, None otherwise
-    """
+    """Match model name against CONTEXT_WINDOWS entries (substring match)."""
     lowered = model.lower()
     for pattern, size in CONTEXT_WINDOWS:
         if pattern.lower() in lowered:
@@ -791,10 +776,7 @@ def get_context_window_for_model(
     """Get the context window for MODEL: config-file overrides, then
     the built-in table, then the default.
 
-    The config file's ``context_windows`` object (user overrides) is
-    consulted first (substring match over its keys, first match wins,
-    case-insensitive); then the CONTEXT_WINDOWS table in config.py;
-    then DEFAULT_CONTEXT_WINDOW.
+    Every lookup is a case-insensitive substring match, first match wins.
 
     Args:
         model: The model ID to look up (e.g. "deepseek-v4-flash")

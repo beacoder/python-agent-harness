@@ -9,11 +9,10 @@ import re
 from dataclasses import dataclass, field
 from typing import Any, Union
 
-# Lone surrogates (\ud800-\udfff) reach a str when a file is decoded with
-# errors="surrogateescape" — which every tool deliberately does, so a
-# non-UTF-8 source file round-trips instead of becoming U+FFFD.  Such a
-# string cannot be encoded to UTF-8, so anything that leaves the process
-# (a JSON request body, a terminal write) must replace them first.
+# Lone surrogates reach a str when a file is decoded with
+# errors="surrogateescape" (which every tool does, so a non-UTF-8 source
+# file round-trips); such a string cannot be encoded to UTF-8, so anything
+# that leaves the process must replace them first.
 _SURROGATE_RE = re.compile(r"[\ud800-\udfff]")
 
 
@@ -66,19 +65,14 @@ class TextPart:
 class ImagePart:
     """A provider-neutral image attachment in a multimodal message.
 
-    The image source is either ``data`` (raw image bytes, with
-    ``media_type`` as the MIME type, e.g. ``"image/png"``) or ``url``
-    (an http(s) URL the provider fetches).  At least one of the two must
-    be set; when both are, ``url`` wins.  The conversion to a provider-specific format (e.g.
-    OpenAI's ``image_url`` with a data URL or a plain URL) happens in
-    ``to_api()``, which is only called at the API serialization boundary
-    (``Message.to_api()`` → ``Client._payload``), never in the agent core.
+    The source is either ``data`` (raw bytes, ``media_type`` as the MIME
+    type) or ``url`` (fetched by the provider); at least one must be set,
+    and when both are, ``url`` wins.  Provider-specific conversion happens
+    in ``to_api()`` only, at the API serialization boundary.
 
-    ``path`` (when set) is the filesystem path the image was attached
-    from.  It is metadata only — never sent to the API — and lets
-    session persistence record where the image came from so a restored
-    session can re-attach it.  Images that did not originate from a
-    path (drag-drop, URLs) leave it None.
+    ``path`` (when set) is metadata only — never sent to the API — so
+    session persistence can re-attach the image on restore; images that
+    did not originate from a path (drag-drop, URLs) leave it None.
     """
 
     data: bytes | None = None
@@ -123,11 +117,7 @@ class ToolCall:
 
 
 def arg_repr(value: Any, limit: int = 100) -> str:
-    """repr() of a tool-call argument, truncated to LIMIT chars total.
-
-    Long values (a long Bash command, a big JSON payload) are cut with
-    an ellipsis instead of being dropped from the label entirely.
-    """
+    """repr() of a tool-call argument, truncated to LIMIT chars total."""
     r = repr(value)
     if len(r) <= limit:
         return r
@@ -159,12 +149,9 @@ def display_args(arguments: dict[str, Any] | str, limit: int = 100) -> dict[str,
 class Message:
     """One conversation message in OpenAI-compatible format.
 
-    ``role`` is one of system/user/assistant/tool.
-    ``content`` may be a str, a list of parts (multimodal:
-    ``TextPart``, ``ImagePart``, plain strings, or dicts), or None.
-    ``tool_calls`` carries requested tool invocations on assistant messages.
-    ``tool_call_id`` links a tool message to its assistant tool call.
-    ``reasoning`` holds reasoning content if the backend reports it.
+    ``content`` may be a str, a list of parts (multimodal: ``TextPart``,
+    ``ImagePart``, plain strings, or dicts), or None; ``tool_call_id``
+    links a tool message to its assistant tool call.
     """
 
     role: str
@@ -223,10 +210,9 @@ class Message:
         The stored ``content`` is left untouched (the TUI collapses the
         reasoning for display via its own helper).
 
-        For multimodal content (a list of parts), each part is
-        serialized to its provider-specific dict representation via
-        ``to_api()`` when the part is a ``TextPart`` or ``ImagePart``;
-        strings and dicts pass through unchanged.
+        For multimodal content, each part is serialized via ``to_api()``
+        when it is a ``TextPart`` or ``ImagePart``; strings and dicts pass
+        through unchanged.
         """
         content = self.content
         if self.reasoning and isinstance(content, str):
@@ -282,7 +268,6 @@ class Message:
             stripped = t.lstrip()
             if stripped.startswith(self.reasoning):
                 return stripped[len(self.reasoning) :].lstrip("\n")
-            # Fallback: remove the reasoning anywhere in the text
             return t.replace(self.reasoning, "").strip()
         return t
 

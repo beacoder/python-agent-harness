@@ -175,11 +175,9 @@ class TestAgentLoop(unittest.TestCase):
         result = loop.run()
         elapsed = time.monotonic() - start
         self.assertEqual(result, "all done")
-        # sequential: never more than one tool at a time...
         self.assertEqual(session.max_active, 1)
-        # ...and the round took ~3 x 0.2s, not one 0.2s batch
+        # the round took ~3 x 0.2s, not one 0.2s batch
         self.assertGreaterEqual(elapsed, 0.55)
-        # results delivered in original call order
         tool_rows = [m.text() for m in loop.messages if m.role == "tool"]
         self.assertEqual(
             tool_rows,
@@ -222,7 +220,6 @@ class TestAgentLoop(unittest.TestCase):
             # ~0.5s if the Bash ran in the background during the Read,
             # ~0.6s+ if the Read waited for the Bash to finish
             self.assertLess(elapsed, 0.9)
-            # delivered in original order
             self.assertEqual(
                 [m.tool_call_id for m in loop.messages if m.role == "tool"],
                 ["b1", "b2"],
@@ -255,7 +252,6 @@ class TestAgentLoop(unittest.TestCase):
         self.assertEqual(by_id["1"], "done:alpha")
         self.assertEqual(by_id["2"], "result of Read")
         self.assertEqual(by_id["3"], "done:beta")
-        # delivered in original order
         self.assertEqual(
             [m.tool_call_id for m in loop.messages if m.role == "tool"],
             ["1", "2", "3"],
@@ -340,12 +336,10 @@ class TestAgentLoop(unittest.TestCase):
         result = loop.run()
         elapsed = time.monotonic() - start
         self.assertEqual(result, "done")
-        # all 8 calls ran, one at a time
         self.assertEqual(session.executed_count, 8)
         self.assertEqual(session.max_active, 1)
-        # ...so the round took ~8 x 0.15s, not one 0.15s batch
+        # the round took ~8 x 0.15s, not one 0.15s batch
         self.assertGreaterEqual(elapsed, 1.0)
-        # results delivered in original order
         self.assertEqual(
             [m.tool_call_id for m in loop.messages if m.role == "tool"],
             [str(i) for i in range(1, 9)],
@@ -372,16 +366,13 @@ class TestAgentLoop(unittest.TestCase):
         loop = AgentLoop(session, messages=[Message(role="user", content="go")])
         result = loop.run()
         self.assertEqual(result, "done")
-        # only the well-formed calls reached execute_tool
         read_args = [args for name, args in session.executed if name == "Read"]
         bash_args = [args for name, args in session.executed if name == "Bash"]
         self.assertEqual(
             sorted(str(a["file_path"]) for a in read_args),
             ["/tmp/a.py", "/tmp/c.py"],
         )
-        # malformed calls never reached the tool
         self.assertEqual(bash_args, [])
-        # all four results delivered in original order
         self.assertEqual(
             [m.tool_call_id for m in loop.messages if m.role == "tool"],
             ["1", "2", "3", "4"],
@@ -423,7 +414,6 @@ class TestAgentLoop(unittest.TestCase):
         ]
         loop = AgentLoop(session, messages=[Message(role="user", content="go")])
         self.assertEqual(loop.run(), "all done")
-        # the two healthy tools ran; the crash was contained
         self.assertEqual(sorted(n for n, _ in session.executed), ["Bash", "Read"])
         tool_rows = [(m.tool_call_id, m.text()) for m in loop.messages if m.role == "tool"]
         self.assertEqual(tool_rows[0], ("1", "file content"))
@@ -490,19 +480,16 @@ class TestAgentLoop(unittest.TestCase):
             ]
             loop.pending = list(calls)
             loop._run_tool_round()
-            # both files really changed
             with open(fa) as f:
                 self.assertEqual(f.read(), "x = 42\n")
             with open(fb) as f:
                 self.assertEqual(f.read(), "y = 43\n")
-            # each call carries its own file's diff — not the other's
             self.assertIn("a.py", calls[0].diff)
             self.assertIn("x = 42", calls[0].diff)
             self.assertNotIn("b.py", calls[0].diff)
             self.assertIn("b.py", calls[1].diff)
             self.assertIn("y = 43", calls[1].diff)
             self.assertNotIn("a.py", calls[1].diff)
-            # results delivered in original order
             self.assertEqual(
                 [m.tool_call_id for m in loop.messages if m.role == "tool"],
                 ["e1", "e2"],
@@ -594,7 +581,6 @@ class TestAgentLoop(unittest.TestCase):
             ]
             loop = AgentLoop(session, messages=[Message(role="user", content="go")])
             self.assertEqual(loop.run(), "done")
-            # the Write was blocked by plan mode; the Read still ran
             self.assertFalse(os.path.exists(blocked_path))
             by_id = {m.tool_call_id: m.text() for m in loop.messages if m.role == "tool"}
             self.assertIn("blocked by plan mode", by_id["1"])
@@ -642,7 +628,6 @@ class TestAgentLoop(unittest.TestCase):
             loop = AgentLoop(session, messages=[Message(role="user", content="do it")])
             result = loop.run()
         self.assertEqual(result, "done now")
-        # the nudge message was injected
         self.assertTrue(
             any(m.role == "user" and "Task Completion Rules" in m.text() for m in loop.messages)
         )
@@ -924,7 +909,6 @@ class TestAgentLoop(unittest.TestCase):
             ):
                 loop = AgentLoop(session, messages=[Message(role="user", content="long task")])
                 loop.run()
-        # the compacted frame reached the shared history as a user message
         self.assertEqual(session.last_messages[0].role, "user")
         self.assertIn("Compacted Summary", session.last_messages[0].text())
 
@@ -956,10 +940,6 @@ class TestAgentLoop(unittest.TestCase):
                 )
                 result = loop.run()
         self.assertEqual(result, "answer after compaction")
-        # the history is [summary frame, task one, task two, resume
-        # message, final answer]: the old assistant turn is gone, every
-        # real prompt survives, and the automatic compaction appended
-        # the resume message that stops the model redoing the work
         self.assertEqual(len(loop.messages), 5)
         self.assertTrue(loop.messages[0].text().startswith("**[Compacted Summary]**"))
         self.assertEqual([m.text() for m in loop.messages[1:3]], ["task one", "task two"])
@@ -968,7 +948,6 @@ class TestAgentLoop(unittest.TestCase):
         self.assertEqual(loop.messages[4].text(), "answer after compaction")
         # exactly one resume message (a second compaction would stack it)
         self.assertEqual(sum(1 for m in loop.messages if m.text() == config.RESUME_MESSAGE), 1)
-        # the shared history mirrors the compacted conversation
         self.assertEqual(
             [m.text() for m in session.last_messages], [m.text() for m in loop.messages]
         )
@@ -1043,7 +1022,6 @@ class TestAgentLoop(unittest.TestCase):
         self.assertEqual(result, "final answer")
         self.assertEqual(session.executed[0][0], "Read")
         self.assertTrue(any(m.role == "tool" and m.text() == "file content" for m in loop.messages))
-        # every request in the run went out non-streaming
         self.assertTrue(all(k["stream"] is False for k in session.client.kwargs))
 
     def test_non_streaming_http_tool_round_end_to_end(self):
@@ -1128,12 +1106,9 @@ class TestAgentLoop(unittest.TestCase):
                 cfg.SESSION_DIR = prev_session_dir
                 fake_openai_server.reset_state()  # don't leak server state
             self.assertEqual(result, "http non-streaming done")
-            # the tool round really executed against the HTTP response
             tool_rows = [m for m in loop.messages if m.role == "tool"]
             self.assertEqual(len(tool_rows), 1)
             self.assertIn("hello data", tool_rows[0].text())
-            # every request (loop chats + title generation) went out
-            # non-streaming with the stream flag set
             self.assertTrue(bodies)
             self.assertTrue(all(b.get("stream") is False for b in bodies))
 
@@ -1632,7 +1607,6 @@ class TestAgentLoop(unittest.TestCase):
             [m.text() for m in loop.messages[1:4]],
             ["first", "second", plan_notice],
         )
-        # the automatic path closes with the resume message
         self.assertEqual(loop.messages[4].text(), config.RESUME_MESSAGE)
 
     def test_compact_empty_summary_returns_false(self):

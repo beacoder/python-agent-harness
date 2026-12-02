@@ -80,14 +80,10 @@ class ContextManager:
             )
             if not summary:
                 return False
-            # The summary replaces the whole conversation history EXCEPT
-            # the system prompt (loop.system is passed separately and
-            # stays untouched): it is part of the user turn, never a
-            # system message.  Every real user prompt (nudges and other
-            # harness-injected messages excluded) is preserved verbatim
-            # after the frame, so the model keeps the actual requests,
-            # and the trailing resume message states that the summarised
-            # work is done (injected flag: TUI and filters skip it).
+            # The summary replaces the whole history EXCEPT the system
+            # prompt (loop.system is passed separately and stays
+            # untouched); the resume message is flagged injected so the
+            # TUI and message filters skip it.
             loop.messages = compacted_messages(summary, prompts, resume=True)
             # The shared conversation now is the compacted one: mirror it
             # onto session.last_messages so the TUI (renders from it) and

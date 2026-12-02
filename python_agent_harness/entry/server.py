@@ -235,11 +235,6 @@ class _AskState:
     ``ServerView.confirm``/``ask`` (agent worker thread) create the
     state, emit the ask line, and block on ``wait``; the server's
     reader resolves it via ``ServerView.answer``.
-
-    ``ask_id`` correlates the answer with the question.  Without it an
-    ``answer`` could only target "whatever is pending", so a reply the
-    host sent for an abandoned question would silently resolve the
-    NEXT one — answering a question the user never saw.
     """
 
     def __init__(self, run_id: str | None, kind: str) -> None:
@@ -368,16 +363,12 @@ class ServerView(JsonlView):
     def answer(self, answers: list[str], ask_id: str | None = None) -> bool:
         """Resolve the pending ask/confirm with *answers* (host-side).
 
-        Routes by the pending state's kind: confirm takes the first
-        answer verbatim (the caller decides yes/no), ask joins multiple
-        values with ", " (mirroring the TUI's multi-select resolution).
+        confirm takes the first answer verbatim (the caller decides
+        yes/no); ask joins multiple values with ", " (mirroring the
+        TUI's multi-select resolution).
 
-        ``ask_id`` (when given) must name the question actually
-        pending; a mismatch is refused rather than applied to whatever
-        is waiting now.  Omitting it keeps the original "resolve
-        whatever is pending" behaviour, so a host that predates the id
-        still works.  Returns False when nothing is pending or the id
-        does not match.
+        Returns False when nothing is pending or ``ask_id`` does not
+        name the pending question.
         """
         with self._pending_lock:
             state = self._pending
@@ -496,21 +487,15 @@ class AgentServer:
     def _write_line(self, payload: dict[str, Any]) -> None:
         """Write one protocol line, serialized against run-thread output.
 
-        Live events (start/delta/notify/log/result) are written by the
-        run's threads under the attached view's ``_lock``; control
-        lines (ready/pong/error) come from the reader thread.  Taking
-        the same lock here keeps every line whole — without it an
-        ``error`` emitted mid-run could interleave with a streamed
-        event line on the wire.
+        Live events are written by the run's threads under the attached
+        view's ``_lock``; control lines (ready/pong/error) come from the
+        reader thread.  Taking the same lock here keeps every line whole
+        — without it an ``error`` emitted mid-run could interleave with
+        a streamed event line on the wire.
 
-        A dead host (EOF/closed pipe) makes writes raise; that is not
-        a server fault — the pump sees EOF and the loop exits.  Swallow
-        the write error so unwinding threads (result line after host
-        death, error inside an except handler) never die with a
-        secondary BrokenPipeError traceback.
-
-        Control lines carry ``protocol`` (the wire schema version);
-        live run lines get ``seq``/``run_id`` via the view's ``_write``.
+        A dead host (EOF/closed pipe) makes writes raise; that is not a
+        server fault, so the error is swallowed to keep unwinding
+        threads from dying with a secondary BrokenPipeError.
         """
         text = (
             api_safe(
@@ -536,14 +521,10 @@ class AgentServer:
         """Emit a protocol ``error`` line, echoing *op_id* when given.
 
         There is deliberately no generic ``ack`` on this protocol: each
-        op is acknowledged by its own effect on the stream.  That leaves
-        failures unattributable, though -- a host that pipelined an
-        ``answer`` and a ``cancel`` sees a bare ``error`` and cannot
-        tell which one was refused, and the web driver folds it into the
-        run's error trail beside genuine agent errors.  Echoing the
-        caller's own ``op_id`` fixes attribution without reintroducing
-        receipts for the success path: still no ack, but a refusal now
-        names what it refused.
+        op is acknowledged by its own effect on the stream, which would
+        leave failures unattributable.  Echoing the caller's own
+        ``op_id`` fixes attribution without reintroducing receipts for
+        the success path.
         """
         payload: dict[str, Any] = {
             "type": "error",
@@ -665,10 +646,8 @@ class AgentServer:
             self._active_run_id = run_id
         # daemon: the run waits on the agent worker, which can block in
         # an uninterruptible tool (a stuck syscall ignores the cancel
-        # event).  _join_run_thread already bounds how long shutdown
-        # waits for it; without daemon the thread would ALSO keep the
-        # interpreter alive past that budget at exit, so `shutdown`
-        # could never terminate the process and the host would have to
+        # event), so without daemon the thread would keep the
+        # interpreter alive past shutdown and a host would have to
         # escalate to SIGKILL.
         thread = threading.Thread(
             target=self._run_thread,
@@ -756,9 +735,9 @@ class AgentServer:
         if self._active_run_id != run_id:
             self._error("protocol", f"run {run_id or '(missing)'} is not active", op_id)
             return
-        # The run thread may not have reached Controller.submit yet (it
-        # clears the cancel event at run start); remember the intent so
-        # _execute_run re-applies it after submit.
+        # The run thread may not have reached Controller.submit yet, and
+        # submit clears the cancel event at run start; remember the
+        # intent so _execute_run re-applies it after submit.
         self._cancel_pending.set()
         self.session.cancel()
         if self.view is not None:
@@ -877,7 +856,7 @@ class AgentServer:
                 # covers a stdin closed underneath us.
                 self._error("protocol", f"cannot read op: {e}")
                 break
-            if not line:  # EOF: the host closed the pipe
+            if not line:
                 break
             line = line.strip()
             if not line:

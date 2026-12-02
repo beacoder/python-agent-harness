@@ -1,8 +1,7 @@
 """Rendering helpers and mixin for the TUI.
 
-Contains all text-trimming helpers, final-check / reasoning strippers,
-and the RenderMixin that provides conversation panel, status bar,
-Todos panel, and scrollback dump rendering.
+Text-trimming helpers, final-check / reasoning strippers, and the
+RenderMixin (conversation panel, status bar, Todos panel, scrollback dump).
 """
 
 from __future__ import annotations
@@ -223,10 +222,8 @@ class ToolRow(Text):
     collapsed row, collapse an expanded one or its stand-in).
 
     On the *header* of an expanded call, ``tool_call`` is the call it
-    displays and ``collapsed_row`` its ``▾ no room`` stand-in: the row
-    budget re-fits the block to the space actually left (``tool_call``)
-    and only falls back to the stand-in when not even a minimal block
-    fits, so the row the user just clicked never vanishes.
+    displays and ``collapsed_row`` its ``▾ no room`` stand-in, so the row
+    budget can re-fit the block or fall back to the stand-in.
     """
 
     def __init__(self, tool_id: str, *args: Any, **kwargs: Any) -> None:
@@ -235,10 +232,8 @@ class ToolRow(Text):
         self.expanded = False
         self.tool_call: Any = None
         self.collapsed_row: ToolRow | None = None
-        # the one-line stand-in of an expanded call that has no room
         self.no_room = False
-        # header only: the block re-fitted to (lines, width), see
-        # RenderMixin._refit_expanded
+        # header only, see RenderMixin._refit_expanded
         self.refit_cache: dict[tuple[int, int], list[Any]] | None = None
 
 
@@ -281,8 +276,7 @@ class RenderMixin:
         Two columns (dim key, value) so every hint group wraps under its
         own label instead of under the panel border, which used to split
         sentences mid-phrase ("Up/Down recall | history").  On a terminal
-        too narrow for a label column the labels move onto their own
-        line: side by side they would leave the values no room at all.
+        too narrow for a label column the labels move onto their own line.
 
         The command list is DERIVED from the runnable set instead of
         being hand-typed: the old literal had already drifted
@@ -290,9 +284,8 @@ class RenderMixin:
         disappears with ``prompts/commands/explain.md``).
 
         Startup warnings and the LLM log path are rendered INSIDE the
-        frame: printed outside it they were the only startup output that
-        did not share the banner's width and styling, and a long MCP
-        error wrapped to the terminal edge as an unstyled wall of text.
+        frame: printed outside it, a long MCP error wrapped to the
+        terminal edge as an unstyled wall of text.
         """
         from .. import __version__
         from .input import SLASH_COMMANDS, _custom_slash_commands
@@ -544,11 +537,9 @@ class RenderMixin:
             return expanded
         # The block cannot be shown whole (tiny terminal, huge or very
         # wide argument): show the one-line placeholder instead of a
-        # ``▾`` header whose values were dropped.  The request is kept,
-        # so the block appears on a later rebuild once there is room;
-        # the placeholder is marked, so a click on it visibly cancels
-        # the request instead of re-asking for one that cannot show.
-        # The post-run dump (not LIVE) is not clickable: plain form.
+        # ``▾`` header whose values were dropped, but keep the request so
+        # the block appears on a later rebuild once there is room.  The
+        # post-run dump (not LIVE) is not clickable: plain form.
         return [no_room] if live else [self._collapsed_tool_row(tc)]
 
     def _no_room_tool_row(self, tc: Any) -> ToolRow:
@@ -556,9 +547,7 @@ class RenderMixin:
 
         Marked (``▾ no room``) and flagged ``expanded`` so it behaves
         like the block it stands in for: a click collapses the request.
-        An unmarked one-line row here looked exactly like a collapsed
-        call, so a click asked to expand what was already requested and
-        nothing on screen changed -- the request could not be cancelled.
+        An unmarked one looked collapsed, so a click changed nothing.
         """
         width = max(1, getattr(self.console, "width", None) or 80)
         mark = " ▾ no room" if width >= 40 else " ▾" if width >= 3 else ""
@@ -649,10 +638,9 @@ class RenderMixin:
         The scale is found by measuring instead of by arithmetic:
         ``lines * width - len(prefix)`` ignores where rich actually
         wraps.  A value that cannot fit after the prefix is folded onto
-        a *fresh* line, so the prefix gets a line of its own and the
-        formula over-ran the budget by the width of the prefix -- the
-        retry loop then walked all the way down to one line, and a
-        4000-cell ceiling rendered as 84 cells on a 25x100 terminal.
+        a *fresh* line, so the prefix keeps a line of its own and that
+        formula over-ran the budget by the prefix's width -- the retry
+        loop then walked down to one line.
 
         The guess walks only one measurement per row: either the value
         continues on the prefix's line (``lines`` rows of ``width`` minus
@@ -686,12 +674,9 @@ class RenderMixin:
     def _expanded_block_lines(self) -> int:
         """Lines an expanded tool call may occupy on screen.
 
-        The block has to fit next to the status bar and the pinned
-        Todos panel, so it gets the visible row budget minus a couple
-        of rows for the neighbouring conversation rows.  Staying inside
-        the budget is what keeps the header and its values together and
-        the frame no taller than the terminal (a cropped frame has no
-        usable click mapping).
+        It must fit next to the status bar and the pinned Todos panel;
+        a frame taller than the terminal gets cropped, and a cropped
+        frame has no usable click mapping.
         """
         return max(1, self._visible_row_cap() - 3)
 
@@ -758,9 +743,7 @@ class RenderMixin:
             lines = max(3, cap - 3)
         # Sanitize BEFORE stripping: a control sequence inside the
         # [FINAL CHECK] header ("[FINAL\x1b[0m CHECK]") would otherwise
-        # defeat the header match and leak the block.  The full-buffer
-        # sanitize is skipped when the text is already clean (the common
-        # case), so the expensive regex pass only runs when needed.
+        # defeat the header match and leak the block.
         if needs_sanitize(stream):
             stream = sanitize_terminal(stream)
         # Strip on the FULL buffer: the header can sit arbitrarily far
@@ -938,8 +921,7 @@ class RenderMixin:
                         title += f" · {ts}"
                     self.console.rule(title, style="dim")
             self.console.print(row)
-        # report the total time spent on this run, mirroring the per-tool
-        # elapsed shown on tool results
+        # per-run total, mirroring the per-tool elapsed on tool results
         if self._run_start is not None:
             elapsed = time.time() - self._run_start
             self.console.print(f"[green]✓ time spent ({elapsed:.1f}s):[/green]")
@@ -973,27 +955,16 @@ class RenderMixin:
 
         The estimate must never be a LOWER bound: ``_apply_budget`` keeps
         the newest rows by subtracting estimates from a fixed budget, so
-        under-estimating a tall row lets it through, the frame overflows,
-        and rich's ``Live`` crops it from the BOTTOM -- hiding exactly the
-        newest rows the budget exists to protect.
+        an under-count lets the frame overflow and rich's ``Live`` crops
+        it from the BOTTOM -- hiding exactly the newest rows the budget
+        exists to protect.
 
-        Two shapes made the old per-type estimate collapse to 1 line:
-
-        - multi-line ``Text`` (the old formula divided the total length by
-          the width, so 20 short lines counted as ~2 and were billed as 1);
-        - ``Group`` (a rendered diff is one ``Text`` per diff line, so a
-          300-line Edit diff was counted as a single line and disabled the
-          budget entirely).
-
-        Both now count real newlines, and ``Group`` recurses into its
-        renderables.
-
-        The per-line count comes from rich's own wrapping primitive
-        (``divide_line``), so word wrapping and double-width characters
-        are counted exactly: a naive ``len(line) / width`` billing
-        under-counted by a line per row on a value like ``k0 = 'vvv…'``
-        (wrapping happens at the space), which was enough for a frame to
-        outgrow the terminal and, with it, to disable click mapping.
+        Real newlines are counted (a ``Group`` -- e.g. a rendered diff --
+        recurses into its renderables), and the per-line count comes from
+        rich's own wrapping primitive (``divide_line``), so word wrapping
+        and double-width characters are counted exactly: a naive
+        ``len(line) / width`` billing under-counted by a line per row on
+        a value like ``k0 = 'vvv…'`` (wrapping happens at the space).
         """
         width = max(1, width)
 
@@ -1272,10 +1243,8 @@ class RenderMixin:
         newline flatten below keeps a stray OSC introducer from hiding
         the rest of the line.
 
-        The pre-check mirrors ``_stream_row``: the sanitizer is a regex
-        pass over the whole message, and the status bar is now measured
-        on every frame (``_visible_row_cap``), so running it
-        unconditionally would bill that pass to every clean frame too.
+        The pre-check mirrors ``_stream_row``: the status bar is measured
+        on every frame, so the sanitizer must not run unconditionally.
         """
         if needs_sanitize(msg):
             msg = sanitize_terminal(msg)

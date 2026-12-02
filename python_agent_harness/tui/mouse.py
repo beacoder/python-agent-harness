@@ -35,10 +35,9 @@ ENABLE = "\x1b[?1000h\x1b[?1006h"
 DISABLE = "\x1b[?1006l\x1b[?1000l"
 
 # Device Status Report (DSR): the terminal answers with ESC [ row ; col R.
-# Used to locate the live panel on screen: a click reports a terminal
-# row, and the panel is not always bottom-anchored (rich's Live repaints
-# from wherever the cursor was), so the frame's top row has to be asked
-# for rather than assumed.
+# Used to locate the live panel on screen: the panel is not always
+# bottom-anchored (rich's Live repaints from wherever the cursor was), so
+# the frame's top row has to be asked for rather than assumed.
 CURSOR_QUERY = "\x1b[6n"
 
 # SGR (1006) mouse report: ESC [ < button ; column ; row (M press, m release)
@@ -216,7 +215,6 @@ class MouseSession:
         self._thread: threading.Thread | None = None
         self._active = False
         self._lock = threading.Lock()
-        # last cursor row reported by the terminal (DSR reply)
         self._cursor_row: int | None = None
         self._cursor_seen = threading.Event()
 

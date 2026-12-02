@@ -241,11 +241,9 @@ def find_command(name: str, commands_dirs: config.PathsArg = None) -> SessionCom
     """Look up a command by name.
 
     Command files win over the builtin prompt commands, so a configured
-    ``review.md`` replaces ``/review`` and an ``init.md`` replaces
-    ``/init``.  Among command files the configured directory wins over
-    the bundled one (see ``load_custom_commands``); the remaining bundled
-    ``initialize.md``/``review.md`` prompts back the builtins when no
-    command file claims the name.
+    ``review.md`` replaces ``/review``; the bundled ``initialize.md`` /
+    ``review.md`` prompts back the builtins when no command file claims
+    the name.
     """
     for c in load_custom_commands(commands_dirs):
         if c.name == name:

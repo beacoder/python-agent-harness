@@ -64,7 +64,6 @@ class TestClientStreaming(unittest.TestCase):
         self.assertEqual(msg.reasoning, "thinking hard")
         self.assertIn("Hello world", msg.content)
         self.assertEqual(usage.input_tokens, 12)
-        # the streamed Read tool-call chunk was reassembled
         self.assertEqual(len(msg.tool_calls), 1)
         self.assertEqual(msg.tool_calls[0].id, "call_1")
         self.assertEqual(msg.tool_calls[0].name, "Read")
@@ -1252,7 +1251,6 @@ class TestClientNetworkErrors(unittest.TestCase):
             self.assertEqual(msg.content, "full")
             self.assertEqual(state["n"], 2)
             self.assertEqual(retries, [1])
-            # the retry ran on a fresh (reset) client
             self.assertIsNot(c._http, old)
             # the caller saw the partial delta, but the stored message
             # only carries the retried response
@@ -1346,14 +1344,11 @@ class TestClientResetHttp(unittest.TestCase):
         from python_agent_harness.llm.client import ApiError
 
         c = make_offline_client(retry_max=2, retry_base_delay=0.01, retry_max_delay=0.01)
-        # Simulate persistent connection failures
         with (
             mock.patch.object(c._http, "stream", side_effect=httpx.ConnectError("refused")),
             self.assertRaises(ApiError),
         ):
             c.chat([Message(role="user", content="hi")])
-        # After the error, _http must be a fresh (non-poisoned) client
-        # that was NOT the one we patched
         self.assertFalse(c._http.is_closed)
         # Verify it's a different object (reset happened)
         # The patched mock is on the OLD client; the new one is real
@@ -1433,9 +1428,7 @@ class TestClientResetHttp(unittest.TestCase):
 
         # exactly one attempt: permanent errors are NOT retried
         self.assertEqual(attempts["n"], 1)
-        # original error propagates unchanged (not re-wrapped as network)
         self.assertIn("403", str(ctx.exception))
-        # pool still reset so the next request starts clean
         self.assertIsNot(c._http, old_http)
         self.assertFalse(c._http.is_closed)
         c.close()
@@ -1610,7 +1603,6 @@ class TestRetryAfterPartialStream(unittest.TestCase):
         # all three attempts ran: the 429 after the dropped partial was
         # NOT treated as terminal (the pre-fix bug gave up here)
         self.assertEqual(calls["n"], 3)
-        # final message is the last attempt's content, no duplication
         self.assertEqual(msg.text(), "full answer")
         # the dropped partial was cleared via on_retry at least once
         self.assertGreaterEqual(retries["n"], 1)
@@ -1645,7 +1637,6 @@ class TestAuthRefreshOn401(unittest.TestCase):
         ):
             msg, _ = c.chat([Message(role="user", content="hi")])
 
-        # retried once after refresh
         self.assertEqual(calls["n"], 2)
         self.assertEqual(msg.text(), "ok")
         c.close()
@@ -1669,7 +1660,6 @@ class TestAuthRefreshOn401(unittest.TestCase):
         ):
             c.chat([Message(role="user", content="hi")])
 
-        # exactly one attempt: key didn't change, no retry
         self.assertEqual(calls["n"], 1)
         self.assertIn("401", str(ctx.exception))
         c.close()
@@ -1694,7 +1684,6 @@ class TestAuthRefreshOn401(unittest.TestCase):
         ):
             c.chat([Message(role="user", content="hi")])
 
-        # first attempt + one auth-refresh retry = 2 total
         self.assertEqual(calls["n"], 2)
         self.assertIn("401", str(ctx.exception))
         c.close()
@@ -1717,7 +1706,6 @@ class TestAuthRefreshOn401(unittest.TestCase):
         ):
             c.chat([Message(role="user", content="hi")])
 
-        # pool was swapped out
         self.assertIsNot(c._http, old_http)
         self.assertFalse(c._http.is_closed)
         c.close()
@@ -1945,7 +1933,6 @@ class TestAuthRefreshOnConfigurableStatusCodes(unittest.TestCase):
         ):
             c.chat([Message(role="user", content="hi")])
 
-        # retried up to retry_max, never triggered auth refresh
         self.assertEqual(calls["n"], 2)
         refresh_mock.assert_not_called()
         c.close()

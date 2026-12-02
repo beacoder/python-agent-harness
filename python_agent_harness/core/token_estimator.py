@@ -20,13 +20,11 @@ from .models import extract_reasoning
 _CJK_RE = re.compile(r"[\u3000-\u9fff\uf900-\ufaff\uff00-\uffef\U00020000-\U0002fa1f]")
 
 
-# Flat per-image token estimate.  Vision models bill images by tile /
-# detail level, not by the size of the base64 data URL, so counting the
-# encoded bytes as text would over-count by orders of magnitude.  A flat
-# heuristic keeps images visible to context-ratio tracking and, crucially,
-# stops the base64 blob from poisoning the token calibrator on turns that
-# contain an image.  ~1200 tokens is a reasonable mid-range approximation
-# for a single "high detail" image across common providers.
+# Flat per-image token estimate: vision models bill images by tile/detail
+# level, not by the size of the base64 data URL, so counting the encoded
+# bytes as text would over-count by orders of magnitude and poison the
+# token calibrator on turns that contain an image.  ~1200 tokens is a
+# reasonable mid-range approximation for one "high detail" image.
 IMAGE_TOKEN_ESTIMATE = 1200
 
 
@@ -35,7 +33,7 @@ def estimate_tokens(text: str) -> int:
     if not text:
         return 0
     # subn counts CJK chars in one C-speed pass without allocating the
-    # per-match list findall would build (this runs on the full payload
+    # per-match list findall would build (this runs on the whole payload
     # every round).
     cjk = _CJK_RE.subn("", text)[1]
     latin = len(text) - cjk
@@ -45,10 +43,7 @@ def estimate_tokens(text: str) -> int:
 def context_window_for(model: str, config_path: str | os.PathLike | None = None) -> int:
     """Return the context window for MODEL, or a safe fallback.
 
-    Delegates to ``config.get_context_window_for_model``: config-file
-    ``context_windows`` overrides (config.json) first, then substring
-    match over CONTEXT_WINDOWS (first match wins, case-insensitive),
-    then DEFAULT_CONTEXT_WINDOW.
+    The lookup precedence lives in ``config.get_context_window_for_model``.
 
     Args:
         model: The model ID to look up.

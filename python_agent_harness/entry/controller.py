@@ -103,9 +103,8 @@ class Controller:
 
     def __init__(self, session: Session) -> None:
         self.session = session
-        # The conversation as the agent loop sees it: the user message
-        # of each round plus everything the loop produced.  Synced back
-        # from ``session.last_messages`` after each run (which may have
+        # The conversation as the agent loop sees it, synced back from
+        # ``session.last_messages`` after each run (which may have
         # compacted/salvaged it).  Owned here — not by a view — so any
         # view (TUI, headless) drives runs from the same history.
         self.conversation_history: list[Message] = []
@@ -368,8 +367,6 @@ class Controller:
         cleaned_text, attachments, errors = parse_at_references(text, str(self.project_dir))
         if errors and not attachments and not cleaned_text.strip():
             return None, "", errors, []
-        # Build the user message: multimodal if there are attachments,
-        # plain text otherwise (preserving the existing text-only path).
         if attachments:
             parts: list[Any] = []
             if cleaned_text.strip():
@@ -427,10 +424,9 @@ class Controller:
         try:
             context = hooks.agent_start(user_msg.text()) if hooks is not None else None
             if isinstance(context, str) and context:  # hooks may be a replaced object
-                # its own injected message BEFORE the user's: the request
-                # stays the last thing the model reads (where queued
-                # prompts expect it), and title generation / compaction
-                # skip it like other harness-injected messages
+                # Injected BEFORE the user's message: the request stays
+                # the last thing the model reads, and title generation /
+                # compaction skip it like other harness-injected messages.
                 self.conversation_history.append(
                     Message(
                         role="user", content=config.HOOK_CONTEXT_HEADER + context, injected=True

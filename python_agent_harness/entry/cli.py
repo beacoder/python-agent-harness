@@ -49,17 +49,14 @@ def make_session(
     # startup (a configured guard must never be silently dropped)
     hook_specs = config.load_hooks(config_path)
     model = model or settings["model"]
-    # resolve sub-agent overrides against the EFFECTIVE main settings
-    # (so a CLI/caller model override is inherited too when the
-    # subagent_llm model is unset)
+    # resolve sub-agent overrides against the EFFECTIVE main settings, so
+    # a CLI/caller model override is inherited when subagent_llm leaves
+    # model unset
     settings["model"] = model
-    # One config read for both views: the fully resolved settings (to
-    # decide whether the sub-agent needs its own client) and the
-    # explicit overrides only (per-request options must stay "unset =
-    # inherit the main value at use time" — a value resolved here would
-    # pin the model active at session start, so a later /model switch
-    # would keep sending the previous model's reasoning_effort, which
-    # the new backend rejects).
+    # Overrides only, never resolved values: a per-request option must
+    # stay "unset = inherit the main value at use time".  A value pinned
+    # here would keep a later /model switch sending the previous model's
+    # reasoning_effort, which the new backend rejects.
     subagent_overrides = config.load_subagent_overrides(config_path)
     subagent_settings = dict(settings)
     subagent_settings.update(subagent_overrides)
@@ -70,9 +67,8 @@ def make_session(
         timeout=settings["timeout"],
         config_path=config_path,
     )
-    # A separate client for sub-agent requests only when a different
-    # LLM is configured (mirrors gptel-agent-harness-subagent-model);
-    # otherwise the sub-agent shares the main client.
+    # A separate client only when a different LLM is configured (mirrors
+    # gptel-agent-harness-subagent-model); otherwise it shares the main one.
     subagent_client = None
     if any(
         subagent_settings[k] != settings[k] for k in ("base_url", "api_key", "model", "timeout")
@@ -104,25 +100,21 @@ def make_session(
         ),
         context_paths=paths.get("context_paths"),
     )
-    # sub-agents get ONLY their own system prompt — no parent project
-    # context and no task-completion rules injected.  Tool instructions
-    # are filtered to exclude tools sub-agents cannot use.
+    # Sub-agents get ONLY their own prompt: no parent project context, no
+    # task-completion rules, and no tools they cannot use.
     subagent_system_prompt = load_agent_prompt(
         config.DEFAULT_SUBAGENT_PROMPT_FILE,
         skill_dirs=skill_dirs,
         tool_instructions=tool_instructions,
         excluded_tools=config.SUBAGENT_EXCLUDED_TOOLS,
     )
-    # Resolve the effective stream once: the CLI --no-stream flag wins
-    # over the config file for the whole session, sub-agents included
-    # (same precedence as the main agent's stream).
+    # The CLI --no-stream flag wins over the config file for the whole
+    # session, sub-agents included.
     effective_stream = settings["stream"] if stream is None else stream
     model_profiles = config.load_models_config(config_path)
     default_agent = config.load_default_agent(config_path)
-    # Base settings for /model switching: the main llm settings as
-    # resolved at session start (incl. the CLI --model/--no-stream
-    # overrides above), so a profile's unset keys inherit these
-    # instead of values drifted by earlier switches.
+    # Base settings for /model switching: a profile's unset keys inherit
+    # these rather than values drifted by earlier switches.
     llm_settings = dict(settings)
     llm_settings["stream"] = effective_stream
     session = Session(

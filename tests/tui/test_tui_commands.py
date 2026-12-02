@@ -17,9 +17,6 @@ from tests.support.tui_test_utils import make_tui
 
 
 class TestTuiCommands(unittest.TestCase):
-    # ------------------------------------------------------------------
-    # slash commands (/init /review /explain)
-    # ------------------------------------------------------------------
     def test_slash_command_args_parsing(self):
         """Arg parsing matches the CLI signatures: [project] first, then
         the command's argument; a lone non-directory token is the
@@ -92,7 +89,6 @@ class TestTuiCommands(unittest.TestCase):
             "Proceed with the task described in your instructions.", captured["text"].text()
         )
 
-        # empty conversation: kickoff stays the plain generic message
         tui.conversation_history = []
         tui.session.last_messages = []
         with mock.patch.object(tui, "_start_agent", side_effect=fake_start):
@@ -246,15 +242,11 @@ class TestTuiCommands(unittest.TestCase):
         with mock.patch.object(tui, "_start_agent", side_effect=fake_start):
             tui._handle_slash("/explain client.py")
         system = captured["system"]
-        # the command's own prompt text is preserved
         self.assertIn("explain the code", system)
-        # tool-usage-policy fragment appended
         self.assertIn("# Tool usage policy", system)
         self.assertIn("# Tool usage instructions", system)
-        # per-tool instruction blocks present (registered tools only)
         self.assertIn('<tool name="Read">', system)
         self.assertIn('<tool name="Skill">', system)
-        # skills placeholder inside the Skill tool's instructions resolved
         self.assertNotIn("{{SKILLS}}", system)
         self.assertNotIn("{{TOOL_INSTRUCTIONS}}", system)
 
@@ -300,7 +292,6 @@ class TestTuiCommands(unittest.TestCase):
             # bundled agents stay available (merge, not replace)
             self.assertIn("reviewer", out.replace("external-reviewer", ""))
 
-            # Session.switch_agent resolves names in both directories
             ok, msg = tui.session.switch_agent("external-reviewer")
             self.assertTrue(ok, msg)
             ok, msg = tui.session.switch_agent("reviewer")  # bundled → still found
@@ -311,7 +302,6 @@ class TestTuiCommands(unittest.TestCase):
             tui._handle_slash("/help")
             help_out = buf.getvalue()
             self.assertIn("/ext-cmd", help_out)
-            # bundled commands stay available (merge, not replace)
             self.assertIn("/explain", help_out)
 
             completer = SlashCompleter(lambda: d, lambda: tui.session._configured_command_paths)
@@ -357,7 +347,6 @@ class TestTuiCommands(unittest.TestCase):
         # listed once, in the custom line, not in the builtin block
         self.assertEqual(help_out.count("/review"), 1)
         self.assertIn("/review\n", help_out)
-        # the builtin usage line no longer applies to the replaced command
         self.assertNotIn("review code changes", help_out)
 
     def test_help_reports_unoverridable_command_file(self):
@@ -372,14 +361,10 @@ class TestTuiCommands(unittest.TestCase):
             tui._handle_slash("/help")
             help_out = buf.getvalue()
         self.assertIn("ignored (cannot override): exit.md", help_out)
-        # /exit still quits
         tui, _ = make_tui()
         tui.session._configured_command_paths = str(cmds_dir)
         self.assertTrue(tui._handle_slash("/exit"))
 
-    # ------------------------------------------------------------------
-    # remaining slash commands
-    # ------------------------------------------------------------------
     def test_exit_slash(self):
         tui, _ = make_tui()
         self.assertTrue(tui._handle_slash("/exit"))
@@ -648,9 +633,6 @@ class TestTuiCommands(unittest.TestCase):
         self.assertEqual(seen, ["/tmp/fakeproj"])
         self.assertIsNotNone(tui.session.registry.get("PlanExit"))
 
-    # ------------------------------------------------------------------
-    # /sessions
-    # ------------------------------------------------------------------
     def test_run_sessions_empty(self):
         tui, buf = make_tui()
         with mock.patch(
@@ -708,9 +690,6 @@ class TestTuiCommands(unittest.TestCase):
                 tui._run_sessions()  # must not raise
         self.assertIn("raw_250101120000.md", buf.getvalue())
 
-    # ------------------------------------------------------------------
-    # /restore paths
-    # ------------------------------------------------------------------
     def test_restore_no_session_found(self):
         """/restore with nothing to restore prints the yellow hint."""
         tui, buf = make_tui()
@@ -829,7 +808,6 @@ class TestTuiCommands(unittest.TestCase):
         self.assertEqual(tui.round_user_text, "")
         self.assertIsNone(tui._run_start)
         self.assertEqual(tui._expanded_tools, set())
-        # the restored conversation is actually rendered
         self.assertEqual(len(tui._build_history_rows()), 2)
 
     def test_restore_resolved_path_not_a_file(self):
@@ -868,9 +846,6 @@ class TestTuiCommands(unittest.TestCase):
         self.assertIn("restored:", buf.getvalue())
         self.assertEqual(tui.session.store.title, "my session")
 
-    # ------------------------------------------------------------------
-    # /restore: agent + model restoration
-    # ------------------------------------------------------------------
     def test_restore_applies_saved_agent(self):
         """A session saved under a custom agent switches back to it on
         restore, silently: the status bar reports the agent, so no extra
@@ -1006,7 +981,6 @@ class TestTuiCommands(unittest.TestCase):
         saved_text = tui.session._conversation_text(tui.session.last_messages)
         saved_meta = tui.session.store.metadata_block()
         self.assertIn("python-agent-harness--agent: 'reviewer'", saved_meta)
-        # fresh session, restore from the saved text
         tui2, buf2 = make_tui()
         tui2.session.llm_settings = {"model": "start-model", "stream": True}
         tui2.session.model_profiles = dict(tui.session.model_profiles)
@@ -1124,9 +1098,6 @@ class TestTuiCommands(unittest.TestCase):
                 self.assertEqual(find_session_by_title("fix bugs"), dash)
                 self.assertIsNone(find_session_by_title("nothing here"))
 
-    # ------------------------------------------------------------------
-    # /model paths
-    # ------------------------------------------------------------------
     def test_model_list_always_includes_default(self):
         """The numbered list always shows ``default`` first followed by
         every profile, so the count stays stable across switches and
@@ -1222,7 +1193,6 @@ class TestTuiCommands(unittest.TestCase):
         profile added mid-session shows up and is switchable without
         restarting, and ``default`` stays available with none set."""
         tui, buf = make_tui()
-        # no profiles configured: default is still listed
         with (
             mock.patch(
                 "python_agent_harness.tui.commands.config.load_models_config", return_value={}
@@ -1260,9 +1230,6 @@ class TestTuiCommandsExtra(unittest.TestCase):
     _run_with_status terminal modes, agent listing/switching, and the
     /restore warning paths."""
 
-    # ------------------------------------------------------------------
-    # slash dispatch
-    # ------------------------------------------------------------------
     def test_slash_dispatch_routes_model_and_agent(self):
         tui, _ = make_tui()
         with (
@@ -1286,9 +1253,6 @@ class TestTuiCommandsExtra(unittest.TestCase):
         self.assertIn("/sessions", out)
         self.assertIn("Ctrl-D or /exit quits.", out)
 
-    # ------------------------------------------------------------------
-    # kickoff attachments + image placeholders
-    # ------------------------------------------------------------------
     def test_kickoff_attachments_and_reference_errors(self):
         """@file references in the kickoff become message parts; failed
         references are reported but the run still proceeds."""
@@ -1343,9 +1307,6 @@ class TestTuiCommandsExtra(unittest.TestCase):
         self.assertIn("https://example.com/i.png", text)
         self.assertIn("look at this", text)
 
-    # ------------------------------------------------------------------
-    # _run_with_status: terminal modes
-    # ------------------------------------------------------------------
     def test_run_with_status_dumb_terminal_loop(self):
         """In a dumb terminal the status bar is printed per poll instead
         of using rich's Live region."""
@@ -1431,9 +1392,6 @@ class TestTuiCommandsExtra(unittest.TestCase):
             tui._model_switch_by_name("nope")
         self.assertIn("no such profile", buf.getvalue())
 
-    # ------------------------------------------------------------------
-    # /model interactive flows
-    # ------------------------------------------------------------------
     def _set_default_model(self, tui) -> None:
         profiles: dict = {}
         tui.session.model_profiles = dict(profiles)
@@ -1510,9 +1468,6 @@ class TestTuiCommandsExtra(unittest.TestCase):
             tui._run_model_command("99")
         self.assertIn("Invalid selection: 99", buf.getvalue())
 
-    # ------------------------------------------------------------------
-    # /summary fallback
-    # ------------------------------------------------------------------
     def test_summary_with_contentless_last_message_prints_status(self):
         tui, buf = make_tui()
         with mock.patch.object(
@@ -1522,9 +1477,6 @@ class TestTuiCommandsExtra(unittest.TestCase):
             tui._run_summary()
         self.assertIn("Summary appended.", buf.getvalue())
 
-    # ------------------------------------------------------------------
-    # /agent command
-    # ------------------------------------------------------------------
     def test_refresh_agent_profiles_discovers(self):
         tui, _ = make_tui()
         with mock.patch(
@@ -1730,9 +1682,6 @@ class TestTuiCommandsExtra(unittest.TestCase):
             tui._run_model_command("²")
         self.assertIn("unknown model: ²", buf.getvalue())
 
-    # ------------------------------------------------------------------
-    # /restore warning paths
-    # ------------------------------------------------------------------
     def test_restore_bad_round_times_metadata_tolerated(self):
         tui, buf = make_tui()
         with tempfile.TemporaryDirectory() as d:
@@ -1916,7 +1865,6 @@ class TestModelHealthProbe(unittest.TestCase):
         release.set()
         t.join(timeout=5)
         self.assertEqual(snapshot, {"deepseek": (True, "ok")})
-        # once the probes finish, the collector holds every result
         self.assertEqual(partial.snapshot()["deepseek"], (True, "ok"))
         self.assertEqual(set(partial.snapshot()), {"default", "deepseek", "inherit"})
         self.assertEqual(len(partial), 3)

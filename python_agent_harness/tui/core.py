@@ -2,12 +2,9 @@
 event loop, and session callbacks.
 
 Rendering, input, and slash commands are mixed in from their respective
-modules; this module provides the glue: ``__init__``, ``run``,
-``_start_agent``, ``_run_live``, ``_run_dumb``, ``_run_agent``, and the
-session callbacks (``_on_delta``, ``_on_notify``, ``_on_log``).  The
-run lifecycle (message building, worker thread) lives in the
-controller (``Controller.submit``); the TUI only drives its display
-loop on the returned worker thread.
+modules; this module provides the glue (``__init__``, ``run``,
+``_start_agent``, the display loops and the session callbacks).  The run
+lifecycle itself lives in the controller (``Controller.submit``).
 """
 
 from __future__ import annotations
@@ -65,16 +62,12 @@ class Tui(RenderMixin, InputMixin, CommandMixin):
         self.agent_running = False
         self.status = " idle"
         self._current_tool = ""
-        # hook_running: hooks in flight, and the status to restore after
         self._hooks_active = 0
         self._status_before_hooks = ""
         self.run_seq = 0
         self._restore: Callable[[], None] | None = None
         # Index into ``session.last_messages`` where the current round
-        # begins: the live panel renders only from here on (the latest
-        # round of interactions), while the end-of-run scrollback dump
-        # prints the full conversation.  0 means "show everything" —
-        # the default until the first run sets a boundary.
+        # begins (0 = show everything); see _start_agent.
         self.round_start = 0
         # Text the user submitted for the current round, shown as a live
         # user row until it is mirrored into ``session.last_messages``
@@ -83,20 +76,16 @@ class Tui(RenderMixin, InputMixin, CommandMixin):
         self._data_event = threading.Event()
         self._history_cache: list[Any] | None = None
         self._history_dirty = True
-        # wall-clock start of each agent run (one per user round), used
-        # by the end-of-run dump to timestamp the round separators
+        # wall-clock start of each round (one per user run), for the dump's
+        # separators
         self._round_times: list[float] = []
-        # wall-clock start of the current run, used to report the total
-        # time spent once the run finishes
         self._run_start: float | None = None
         # Discovered agent profiles (name -> prompt file path) from the
         # bundled prompts/agents/ directory plus the configured one
-        # (paths.agent_paths, configured names win); refreshed on each
+        # (paths.agent_paths, configured names win), refreshed on each
         # /agent call so files added at runtime are picked up.
         self._discovered_agents: dict[str, str] = {}
-        # Tool calls the user expanded by clicking their ▶ row: their
-        # panel rows carry every argument in full instead of the
-        # truncated one-line label.
+        # Tool calls the user expanded by clicking their ▶ row
         self._expanded_tools: set[str] = set()
         # Last rendered frame, so a mouse click can be traced back to
         # the row it landed on.
@@ -174,10 +163,9 @@ class Tui(RenderMixin, InputMixin, CommandMixin):
 
     def _on_notify(self, kind: str, data: Any = None) -> None:
         if kind == "tool_start":
-            # Tool execution is starting: clear the stale stream text
-            # (the assistant message is committed to messages and will
-            # appear in history once delivered) and show which tools are
-            # running, so the display stays alive during long operations.
+            # Tool execution is starting: clear the stale stream text (the
+            # assistant message is committed to messages and will appear in
+            # history once delivered) and show which tools are running.
             names = data if isinstance(data, list) else []
             label = ", ".join(names) if names else "tools"
             with self.lock:
@@ -186,12 +174,10 @@ class Tui(RenderMixin, InputMixin, CommandMixin):
                 self.status = f" ⏳ {label}"
                 self._history_dirty = True
         elif kind == "tool_calls":
-            # Arguments for the round tool_start just announced, for
-            # hosting UIs.  The TUI already shows them on its own
-            # "▶ tool: name(args)" history rows, so there is nothing to
-            # do here -- but it must be handled explicitly, or the else
-            # branch below would replace tool_start's " ⏳ <names>"
-            # status with a bare " running".
+            # Arguments for the round tool_start announced, for hosting
+            # UIs: the TUI shows them on its own "▶ tool: name(args)" rows.
+            # Handled explicitly so the else branch below does not replace
+            # tool_start's " ⏳ <names>" status with a bare " running".
             pass
         elif kind == "tool_running":
             # Per-tool notification: update the current tool name shown
@@ -252,13 +238,10 @@ class Tui(RenderMixin, InputMixin, CommandMixin):
                 self._history_dirty = True
         elif kind == "error":
             with self.lock:
-                # the detail (e.g. "Error: 429 no quota") replaces the
-                # old bare "error" so the user sees WHAT failed; the
-                # red styling comes from "error" appearing in the text.
-                # A structured {"code", "message"} payload (budget /
-                # timeout outcomes) is unwrapped by the
-                # shared helper — rendering the dict would both look
-                # wrong and lose the detail.
+                # the detail (e.g. "Error: 429 no quota") replaces the old
+                # bare "error" so the user sees WHAT failed (the red styling
+                # comes from "error" in the text).  The shared helper also
+                # unwraps a structured {"code", "message"} payload.
                 detail = error_display_text(data) if data else ""
                 self.status = f" {detail}" if detail else " error"
         elif kind == "save-error":

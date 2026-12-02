@@ -109,11 +109,8 @@ def error_display_text(value: Any) -> str:
     raw value, so a structured error does not reach a human as a dict
     repr.
 
-    Single-sourced through ``_as_error`` so the live message a user
-    sees and the ``message`` recorded on the result line are the SAME
-    projection of the error value — they cannot drift (a code-only
-    dict, a nested ``{"error": {...}}`` shape, etc. resolve one way,
-    everywhere).
+    Single-sourced through ``_as_error`` so the message a user sees and
+    the ``message`` recorded on the result line cannot drift.
     """
     return _as_error(value)["message"]
 
@@ -277,7 +274,6 @@ def restore_session(controller: Controller, spec: str, err: TextIO) -> bool:
         return False
 
     def report(level: str, msg: str) -> None:
-        # headless output is quiet on success: only problems reach stderr
         if level == "warning":
             err.write(f"warning: {msg}\n")
 
@@ -298,8 +294,6 @@ def _select_model(controller: Controller, name: str, err: TextIO) -> None:
     success, _ = controller.switch_model(name)
     if success:
         return
-    # No such profile: treat NAME as a raw model name on the current
-    # endpoint (keeps base_url/api_key/temperature/etc. as-is).
     session = controller.session
     session.client.model = name
     session.model = name
@@ -419,12 +413,9 @@ class JsonlView(HeadlessView):
         self._lock = threading.Lock()
         # None = live mode (write through); a list = buffering mode.
         self._buffer: list[dict[str, Any]] | None = []
-        # Per-stream monotonic line counter (1-based) written on every
-        # line; lets a driver detect drops and keep ordering across a
-        # reconnect.
+        # Per-stream 1-based counter: lets a driver detect drops and
+        # keep ordering across a reconnect.
         self._seq = 0
-        # Caller-supplied correlation id echoed on every line (the
-        # controller's exec id, typically); None omits the field.
         self.run_id = run_id
         # Set once the terminal ``result`` line has been written: the
         # stream is closed and later emissions are dropped.  A run's
@@ -434,8 +425,7 @@ class JsonlView(HeadlessView):
         # breaking the documented "the stream ends after result"
         # contract that a driver relies on to tear down its subscriber.
         self._sealed = False
-        # [FINAL CHECK] filtering of the delta stream (see
-        # FilteredDeltaStream); reset at every message boundary.
+        # strips the [FINAL CHECK] block from the delta stream
         self._deltas = FilteredDeltaStream()
 
     def _write(self, payload: dict[str, Any]) -> None:
@@ -472,8 +462,6 @@ class JsonlView(HeadlessView):
 
     # deltas carry no meaning beyond concatenation, but stream them so
     # a driver can render progress; the result line remains canonical.
-    # The [FINAL CHECK] block is filtered out of the stream (TUI
-    # parity) — see FilteredDeltaStream.
     def on_delta(self, text: str) -> None:
         chunk = self._deltas.feed(text)
         if chunk:
@@ -495,13 +483,11 @@ class JsonlView(HeadlessView):
             self._flush_deltas()
         # "error" carries a human string on the WIRE notify line, even
         # when the agent loop raised it as a structured {"code",
-        # "message"} payload.  notify is a live-progress event a driver
-        # (and the browser) renders directly, so a dict here would
-        # surface as a raw repr — and an already-deployed host must not
-        # break because the harness started classifying errors.  The
+        # "message"} payload: notify is a live-progress event a driver
+        # renders directly, and an already-deployed host must not break
+        # because the harness started classifying errors.  The
         # structured code still reaches the driver on the canonical
-        # result line (errors[].code / error_messages), which has
-        # always been the place to read the final verdict.
+        # result line (errors[].code / error_messages).
         if kind == "error":
             with self._lock:
                 self.errors.append(data)  # raw: emit_result classifies it
@@ -547,7 +533,7 @@ class JsonlView(HeadlessView):
         """
         # Release any tail the delta filter is still holding, so the
         # concatenated deltas are complete before the result line lands.
-        # Done outside the lock: _emit acquires it and it is not
+        # Done outside the lock: _emit acquires it, and it is not
         # reentrant.
         self._flush_deltas()
         with self._lock:
@@ -565,8 +551,6 @@ class JsonlView(HeadlessView):
             if usage is not None:
                 payload["usage"] = usage
             self._write(payload)
-            # The stream is now closed: a straggler from this run must
-            # not append anything behind the terminal line.
             self._sealed = True
 
     def run(self) -> None:
