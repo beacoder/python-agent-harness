@@ -285,9 +285,9 @@ class RenderMixin:
         line: side by side they would leave the values no room at all.
 
         The command list is DERIVED from the runnable set instead of
-        being hand-typed: the old literal had already drifted (``/clear``
-        missing, ``/explain`` hardcoded although it is a custom command
-        that disappears with ``prompts/commands/explain.md``).
+        being hand-typed: the old literal had already drifted
+        (``/explain`` hardcoded although it is a custom command that
+        disappears with ``prompts/commands/explain.md``).
 
         Startup warnings and the LLM log path are rendered INSIDE the
         frame: printed outside it they were the only startup output that

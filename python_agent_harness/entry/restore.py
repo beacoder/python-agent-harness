@@ -140,9 +140,9 @@ def apply_saved_session(controller: Controller, saved: SavedSession, report: Rep
     clobber the restored history with its salvaged one.
 
     The replaced session's state (queued prompts, plan mode, todos,
-    context ratio, save state) is cleared first, as /clear does, which
-    also bumps ``run_generation``; the store reset drops a title request
-    still in flight for it.
+    context ratio, save state) is cleared first by
+    ``clear_conversation``, which also bumps ``run_generation``; the
+    store reset drops a title request still in flight for it.
     """
     controller.clear_conversation()
     store = controller.store

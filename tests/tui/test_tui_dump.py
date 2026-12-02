@@ -209,20 +209,19 @@ class TestTuiDump(unittest.TestCase):
     def test_conversation_text(self):
         """_conversation_text renders non-empty messages, skipping blanks."""
         tui, _ = make_tui()
-        tui.session.last_messages = [
+        msgs = [
             Message(role="user", content="hello"),
             Message(role="assistant", content=""),
             Message(role="tool", content="result"),
         ]
         self.assertEqual(
-            tui._conversation_text(),
+            tui.session._conversation_text(msgs),
             "**user**: hello\n\n**tool**: result",
         )
 
     def test_conversation_text_empty(self):
         tui, _ = make_tui()
-        tui.session.last_messages = []
-        self.assertEqual(tui._conversation_text(), "")
+        self.assertEqual(tui.session._conversation_text([]), "")
 
     def test_save_restore_round_trip_keeps_quoted_role_header(self):
         """A body line that looks like a block header must not split the
@@ -231,24 +230,23 @@ class TestTuiDump(unittest.TestCase):
         transcript) round-trips unchanged."""
         tui, _ = make_tui()
         reply = "A block looks like:\n\n**user**: hello\n\nthat is the whole format."
-        tui.session.last_messages = [
+        msgs = [
             Message(role="user", content="what does a saved session look like?"),
             Message(role="assistant", content=reply),
         ]
-        body = tui._conversation_text()
-        msgs = parse_saved_body(body)
-        self.assertEqual([m.role for m in msgs], ["user", "assistant"])
-        self.assertEqual(msgs[1].text(), reply)
+        restored = parse_saved_body(tui.session._conversation_text(msgs))
+        self.assertEqual([m.role for m in restored], ["user", "assistant"])
+        self.assertEqual(restored[1].text(), reply)
 
     def test_save_restore_round_trip_keeps_literal_backslash(self):
         """An already-escaped-looking body line gains a second backslash
         on save, so the literal text survives the round trip exactly."""
         tui, _ = make_tui()
         reply = "escaped in the file as:\n\n\\**user**: hello"
-        tui.session.last_messages = [Message(role="assistant", content=reply)]
-        msgs = parse_saved_body(tui._conversation_text())
-        self.assertEqual(len(msgs), 1)
-        self.assertEqual(msgs[0].text(), reply)
+        msgs = [Message(role="assistant", content=reply)]
+        restored = parse_saved_body(tui.session._conversation_text(msgs))
+        self.assertEqual(len(restored), 1)
+        self.assertEqual(restored[0].text(), reply)
 
     def test_parse_saved_body_drops_tool_blocks(self):
         """``**tool**:`` blocks are dropped from restored history,

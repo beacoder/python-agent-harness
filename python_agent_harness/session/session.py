@@ -847,7 +847,7 @@ class Session:
         return "\n\n".join(parts)
 
     def _clear_session_state(self) -> None:
-        """Drop all per-conversation state (shared by /clear and /new)."""
+        """Drop all per-conversation state (shared by /new and /restore)."""
         self.run_generation += 1
         self.last_messages = []
         self.clear_todos()
@@ -862,7 +862,11 @@ class Session:
         self._reset_plan_mode()
 
     def clear_conversation(self) -> None:
-        """Wipe the conversation without starting a new session file."""
+        """Wipe the conversation without starting a new session file.
+
+        Internal: the /restore path replaces the conversation this way
+        before repointing the store at the restored file.
+        """
         self._clear_session_state()
 
     def reset_conversation(self) -> str | None:

@@ -383,8 +383,8 @@ class Tui(RenderMixin, InputMixin, CommandMixin):
         self.round_user_text = handle.display_text
         self._round_times.append(time.time())
         self._run_start = time.time()
-        # keep the persisted metadata in sync so auto-save /save
-        # capture the round timestamps (restore reads them back)
+        # keep the persisted metadata in sync so auto-save captures
+        # the round timestamps (restore reads them back)
         self._controller.store.round_times = list(self._round_times)
         self._data_event.clear()
         self._history_dirty = True

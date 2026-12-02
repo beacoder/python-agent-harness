@@ -20,17 +20,16 @@ from rich.console import Console
 from rich.live import Live
 from rich.text import Text
 
-from ..core.models import ImagePart, Message, TextPart
+from ..core.models import Message, TextPart
 from ..entry.restore import (
     PROJECT_KEY,
     apply_saved_session,
     load_saved_session,
     resolve_session_path,
 )
-from ..io.attachments import image_placeholder, parse_at_references
+from ..io.attachments import parse_at_references
 from ..io.persistence import (
     SessionPersistence,
-    escape_role_headers,
     parse_saved_body,
 )
 from ..prompts import RESERVED_AGENT_NAME, discover_agents
@@ -180,19 +179,12 @@ class CommandMixin:
             self.console.print("[green]Build mode.[/green]")
         elif cmd == "/compact":
             self._run_compact()
-        elif cmd == "/save":
-            path = self._controller.save(self._conversation_text())
-            self.console.print(f"saved: {safe_markup(path)}")
         elif cmd == "/summary":
             self._run_summary()
         elif cmd == "/sessions":
             self._run_sessions()
         elif cmd == "/restore":
             self._run_restore(arg)
-        elif cmd == "/clear":
-            self._controller.clear_conversation()
-            self._reset_round_state()
-            self.console.print("[yellow]Conversation history cleared.[/yellow]")
         elif cmd == "/new":
             self._run_new_session()
         elif cmd == "/model":
@@ -426,29 +418,6 @@ class CommandMixin:
         else:
             kickoff_msg = Message(role="user", content=cleaned_kickoff)
         self._start_agent(kickoff_msg, system=system, restore=restore)
-
-    def _conversation_text(self) -> str:
-        msgs = self._controller.last_messages or []
-        parts = []
-        for m in msgs:
-            # escaped: see persistence.escape_role_headers
-            body = escape_role_headers(m.text())
-            # Mark messages that contained image attachments (see
-            # Session._conversation_text for details)
-            if isinstance(m.content, list):
-                image_count = sum(1 for p in m.content if isinstance(p, ImagePart))
-                if image_count:
-                    sources = [
-                        loc
-                        for p in m.content
-                        if isinstance(p, ImagePart)
-                        for loc in (p.path or p.url,)
-                        if loc
-                    ]
-                    body = f"{image_placeholder(image_count, sources)}\n{body}"
-            if body:
-                parts.append(f"**{m.role}**: {body}")
-        return "\n\n".join(parts)
 
     # ------------------------------------------------------------------
     # direct commands (no LLM agent loop)

@@ -1513,18 +1513,19 @@ class TestAgentLoop(unittest.TestCase):
         # only the user message is salvaged
         self.assertEqual([m.text() for m in session.last_messages], ["read it"])
 
-    def test_cancelled_worker_does_not_resurrect_after_clear(self):
-        """A cancelled worker winding down after /clear (which bumps the
-        run generation WITHOUT starting a new run) must not resurrect
-        its salvaged history over the cleared state."""
+    def test_cancelled_worker_does_not_resurrect_after_state_reset(self):
+        """A cancelled worker winding down after ``clear_conversation``
+        (which bumps the run generation WITHOUT starting a new run — the
+        path /restore takes) must not resurrect its salvaged history over
+        the cleared state."""
         session = RecordingSession()
         session.tools_enabled = False
         session.cancel_event.set()
         session.cancel_generation += 1  # Ctrl-C
         loop = AgentLoop(session, messages=[Message(role="user", content="q2")])
-        loop._run_gen = session.run_generation  # captured before /clear
-        session.last_messages = []  # /clear wiped the shared state
-        session.run_generation += 1  # /clear invalidated in-flight workers
+        loop._run_gen = session.run_generation  # captured before the reset
+        session.last_messages = []  # the reset wiped the shared state
+        session.run_generation += 1  # the reset invalidated in-flight workers
         self.assertIsNone(loop.run())
         self.assertEqual(session.last_messages, [])
 
@@ -1545,7 +1546,7 @@ class TestAgentLoop(unittest.TestCase):
 
     def test_compact_and_summary_bump_run_generation(self):
         """/compact and /summary replace the shared conversation, so they
-        must invalidate in-flight workers just like /clear and /restore
+        must invalidate in-flight workers just like /new and /restore
         (otherwise a dying cancelled worker's salvaged-history commit
         would clobber the compacted/summarized buffer)."""
         session = RecordingSession()

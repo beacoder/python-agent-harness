@@ -290,13 +290,13 @@ class TestTuiRun(unittest.TestCase):
             ["q2", "partial answer"],
         )
 
-    def test_clear_resets_all_session_and_tui_state(self):
-        """/clear must reset the same state as /new: plan mode, tool diffs,
-        context ratio, auto-save debounce, and all TUI display state.
+    def test_new_resets_all_session_and_tui_state(self):
+        """/new must reset plan mode, tool diffs, context ratio, auto-save
+        debounce, and all TUI display state.
 
         The run_generation bump is what makes an in-flight worker from a
         cancelled run stale — without it, that worker's salvaged history
-        would resurrect the conversation /clear just wiped.
+        would resurrect the conversation /new just replaced.
         """
         tui, _ = make_tui()
         gen = tui.session.run_generation
@@ -316,7 +316,7 @@ class TestTuiRun(unittest.TestCase):
         tui.session.switch_to_plan()
         self.assertEqual(tui.session.plan_mode.mode.value, "plan")
 
-        tui._handle_slash("/clear")
+        tui._handle_slash("/new")
 
         self.assertEqual(tui.session.run_generation, gen + 1)
         self.assertEqual(tui.conversation_history, [])
@@ -339,35 +339,38 @@ class TestTuiRun(unittest.TestCase):
         self.assertTrue(tui._history_dirty)
         self.assertTrue(tui._data_event.is_set())
 
-    def test_clear_reports_what_it_did(self):
-        """/clear says so, and does not claim a save (it never saves)."""
+    def test_new_on_an_empty_conversation_writes_no_file(self):
+        """/new starts a session without inventing an empty session file:
+        nothing to save means nothing is written, and the user is told."""
         tui, buf = make_tui()
+        tui.session.last_messages = []
+        tui.conversation_history = []
         before = set(tui.session.store.list_sessions())
 
-        self.assertFalse(tui._handle_slash("/clear"))
+        self.assertFalse(tui._handle_slash("/new"))
 
         out = buf.getvalue()
-        self.assertIn("Conversation history cleared", out)
+        self.assertIn("new session", out)
         self.assertNotIn("previous saved:", out)
         self.assertEqual(set(tui.session.store.list_sessions()), before)
 
-    def test_clear_drops_stale_first_message_and_round_times(self):
-        """/clear keeps the session file, so the store's per-conversation
-        state must be dropped explicitly: a stale first message would
-        title the new conversation after the cleared one, and stale round
-        times would be persisted into its metadata block."""
+    def test_new_drops_stale_first_message_and_round_times(self):
+        """/new resets the store, so the previous conversation's first
+        message cannot title the new session and its round times are not
+        persisted into the new file.  The old conversation keeps its own
+        file (unlike the removed /clear, which overwrote it in place)."""
         tui, _ = make_tui()
         tui.session.last_messages = [Message(role="user", content="OLD QUESTION")]
         tui.session.store.remember_first_user_message("OLD QUESTION")
         tui.session.store.round_times = [111.0]
-        path = tui.session.store.save("**user**: OLD QUESTION")
+        old_path = tui.session.store.save("**user**: OLD QUESTION")
 
-        tui._handle_slash("/clear")
+        tui._handle_slash("/new")
 
         self.assertIsNone(tui.session.store.first_user_message())
         self.assertEqual(tui.session.store.round_times, [])
-        # the file identity survives: /clear does not start a new session
-        self.assertEqual(tui.session.store.file_path, path)
+        # the next conversation starts a NEW session file
+        self.assertIsNone(tui.session.store.file_path)
 
         # the new conversation's first message is what titles it
         tui.session.last_messages = [Message(role="user", content="NEW QUESTION")]
@@ -376,8 +379,13 @@ class TestTuiRun(unittest.TestCase):
 
         # and its metadata block carries no round time from the old session
         tui.session.flush_auto_save(tui.session.last_messages)
-        with open(path, encoding="utf-8") as f:
+        new_path = tui.session.store.file_path
+        self.assertNotEqual(new_path, old_path)
+        with open(new_path, encoding="utf-8") as f:
             self.assertNotIn("round-times", f.read())
+        # the old conversation survives, still restorable
+        with open(old_path, encoding="utf-8") as f:
+            self.assertIn("OLD QUESTION", f.read())
 
     def test_restore_bumps_run_generation(self):
         """/restore replaces the conversation generation: a dying worker from
@@ -581,8 +589,10 @@ class TestTuiRun(unittest.TestCase):
             tui.console.print(tui._banner())
         out = buf.getvalue()
         self.assertIn("/frobnicate", out)
-        # /clear was missing from the old hardcoded list
-        self.assertIn("/clear", out)
+        # a command removed from SLASH_COMMANDS disappears from the banner
+        self.assertNotIn("/save", out)
+        self.assertNotIn("/clear", out)
+        self.assertIn("/compact", out)
         # custom commands are discovered, not hardcoded
         self.assertIn("/explain", out)
 

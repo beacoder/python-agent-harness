@@ -573,11 +573,11 @@ class TestTitleGeneration(unittest.TestCase):
         self.assertIsNone(session.store.title)
         self.assertFalse(session.store.title_pending)
 
-    def test_stale_title_dropped_after_clear(self):
-        """/clear keeps the session file, so it must still bump the store
-        generation: a title request in flight for the cleared conversation
-        would otherwise rename the file after content that no longer
-        exists."""
+    def test_stale_title_dropped_after_conversation_reset(self):
+        """``clear_conversation`` (the path /restore takes) keeps the
+        session file, so it must still bump the store generation: a title
+        request in flight for the cleared conversation would otherwise
+        rename the file after content that no longer exists."""
         started, release = threading.Event(), threading.Event()
 
         def chat_sync(
@@ -963,8 +963,8 @@ class TestCompactConversation(unittest.TestCase):
         self.assertIn("Compacted Summary", session.last_messages[0].text())
 
     def test_compaction_discarded_when_session_reset_mid_flight(self):
-        """A compaction whose summary request is in flight when /new (or
-        /clear) resets the session must not commit: it would resurrect
+        """A compaction whose summary request is in flight when /new
+        resets the session must not commit: it would resurrect
         the closed session's messages into the new one."""
         started, release = threading.Event(), threading.Event()
 
@@ -1124,9 +1124,9 @@ class TestSummarizeConversation(unittest.TestCase):
         self.assertEqual(session.summarize_conversation(), "Summary failed: empty response.")
 
     def test_summary_discarded_when_session_reset_mid_flight(self):
-        """A summary whose request is in flight when /new (or /clear)
-        resets the session must not be appended: it would resurrect the
-        closed session's content into the new one."""
+        """A summary whose request is in flight when /new resets the
+        session must not be appended: it would resurrect the closed
+        session's content into the new one."""
         started, release = threading.Event(), threading.Event()
 
         def chat_sync(

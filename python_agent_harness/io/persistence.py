@@ -176,10 +176,12 @@ class SessionPersistence:
             self.round_times = []
 
     def clear_conversation_state(self) -> None:
-        """Drop per-conversation state but keep the file and title (/clear).
+        """Drop per-conversation state but keep the file and title.
 
-        The generation bump stops an in-flight title request from
-        renaming the file after the cleared conversation.
+        Used by the restore path, which replaces the conversation and
+        then repoints the store at the restored file.  The generation
+        bump stops an in-flight title request from renaming the file
+        after the cleared conversation.
         """
         with self._io_lock:
             self._generation += 1

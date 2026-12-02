@@ -266,11 +266,13 @@ class Controller:
     def clear_todos(self) -> None:
         self.session.clear_todos()
 
-    def save(self, text: str) -> str | None:
-        return self.session.store.save(text)
-
     def clear_conversation(self) -> None:
-        """Reset the conversation to empty (a new run generation)."""
+        """Reset the conversation to empty (a new run generation).
+
+        Not a user-facing command: the /restore path replaces the
+        current conversation this way before repointing the store at the
+        restored session file.
+        """
         self.session.clear_conversation()
         self.conversation_history = []
 

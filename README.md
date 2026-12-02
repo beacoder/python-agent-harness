@@ -89,10 +89,8 @@ A persistent, bidirectional runtime for hosting applications. Keeps the `Control
 | `/explain [project] [target]` | Explain code |
 | `/compact` | Compact the conversation |
 | `/summary` | Append a conversation summary |
-| `/save` | Save the current session |
 | `/sessions` | List saved sessions |
 | `/restore [path\|title\|--latest\|latest]` | Restore a session (substring search) |
-| `/clear` | Wipe the conversation but keep the session file (the next save overwrites it) |
 | `/new` | Start a new session in a new file; the current one is saved first (with auto-save on) and stays restorable |
 | `/model [name]` | Switch LLM profiles; `default` restores original |
 | `/agent [name]` | Switch agent prompt; `default` restores built-in |
