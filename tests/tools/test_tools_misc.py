@@ -819,6 +819,7 @@ class TestToolInstructions(unittest.TestCase):
 
     def test_default_tool_has_empty_instructions(self):
         """The base Tool class defaults instructions to empty string."""
+
         class _Bare(Tool):
             name = "Bare"
             description = "d"
