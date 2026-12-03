@@ -22,7 +22,13 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))  # repo root
 
 from python_agent_harness.tools.agent_tool import AgentTool
-from python_agent_harness.tools.base import PendingToolResult, Registry, ToolContext, ToolRuntime
+from python_agent_harness.tools.base import (
+    PendingToolResult,
+    Registry,
+    Tool,
+    ToolContext,
+    ToolRuntime,
+)
 from python_agent_harness.tools.planexit import PlanExit
 from python_agent_harness.tools.question import Question
 from python_agent_harness.tools.skill import Skill
@@ -813,9 +819,15 @@ class TestToolInstructions(unittest.TestCase):
 
     def test_default_tool_has_empty_instructions(self):
         """The base Tool class defaults instructions to empty string."""
-        # PlanExit doesn't have per-tool instructions in the
-        # prompt template, so it keeps the empty default
-        self.assertEqual(PlanExit().instructions, "")
+        class _Bare(Tool):
+            name = "Bare"
+            description = "d"
+            parameters = {"type": "object", "properties": {}}
+
+            def run(self, args, ctx):
+                return ""
+
+        self.assertEqual(_Bare().instructions, "")
 
     def test_registry_tool_instructions_returns_non_empty(self):
         """The default registry should have at least some tools with
@@ -843,18 +855,20 @@ class TestToolInstructions(unittest.TestCase):
             "Edit",
             "Write",
             "Skill",
+            "Question",
         }
         self.assertEqual(set(ti.keys()), expected)
 
     def test_registry_tool_instructions_excludes_empty(self):
-        """Tools without instructions (Question, PlanExit) must
-        not appear in the tool_instructions dict."""
+        """Tools without instructions must not appear in the
+        tool_instructions dict."""
         from python_agent_harness.tools import default_registry
 
         reg = default_registry()
         ti = reg.tool_instructions()
-        for name in ("Question", "PlanExit"):
-            self.assertNotIn(name, ti)
+        for name, tool in reg._tools.items():
+            if not tool.instructions:
+                self.assertNotIn(name, ti)
 
     def test_registry_tool_instructions_names_filter(self):
         """When *names* is given, only those tools are included."""

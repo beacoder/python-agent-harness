@@ -12,11 +12,6 @@ from .base import Tool, ToolContext
 
 DESCRIPTION = (
     "Ask the user one or more questions during execution.\n\n"
-    "Use this tool when you need to:\n"
-    "1. Gather user preferences or requirements\n"
-    "2. Clarify ambiguous instructions\n"
-    "3. Get decisions on implementation choices as you work\n"
-    "4. Offer choices to the user about what direction to take\n\n"
     "Each question can have predefined options for the user to select from. "
     "Each option is either a plain string or an object with a required "
     '"label" and an optional "description" (shown to the user); the label '
@@ -25,10 +20,19 @@ DESCRIPTION = (
     "false to disable it. Set multiple to true to allow selecting more than "
     "one option.\n\n"
     "If no options are provided, the user will be prompted for free-text "
-    "input.\n\n"
-    "If you recommend a specific option, make that the first option in the "
-    'list and add "(Recommended)" at the end of the label.'
+    "input."
 )
+
+INSTRUCTIONS = """\
+**When to use `Question`:**
+- Gather user preferences or requirements
+- Clarify ambiguous instructions
+- Get decisions on implementation choices as you work
+- Offer choices to the user about what direction to take
+
+**How to use `Question`:**
+- If you recommend a specific option, make that the first option in the list and add "(Recommended)" at the end of the label
+"""
 
 PARAMETERS = {
     "type": "object",
@@ -69,6 +73,7 @@ PARAMETERS = {
 class Question(Tool):
     name = "Question"
     description = DESCRIPTION
+    instructions = INSTRUCTIONS
     parameters = PARAMETERS
 
     def run(self, args: dict, ctx: ToolContext) -> str:

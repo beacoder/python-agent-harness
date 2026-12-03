@@ -674,12 +674,63 @@ class Session:
     def switch_to_build(self) -> None:
         self.plan_mode.set_mode(AgentMode.BUILD, self._mode_prompts())
         self.registry.unregister("PlanExit")
+        self._rebuild_system_prompt()
 
     def switch_to_plan(self) -> None:
         from ..tools import PlanExit
 
         self.plan_mode.set_mode(AgentMode.PLAN, self._mode_prompts())
         self.registry.register(PlanExit())
+        self._rebuild_system_prompt()
+
+    def _rebuild_system_prompt(self) -> None:
+        """Re-resolve ``{{TOOL_INSTRUCTIONS}}`` in the active system prompt.
+
+        The prompt is built once at session construction (or agent
+        switch) with the registry's tool instructions baked in.  Plan
+        mode registers/unregisters PlanExit, which changes the
+        instruction set — without a rebuild the model would see
+        instructions for tools it cannot call (or miss ones it can).
+        """
+        from ..prompts import (
+            assemble_agent_prompt,
+            discover_agents,
+            load_agent_prompt,
+        )
+
+        name = self.store.agent
+        if name is None:
+            agent_prompt = load_agent_prompt(
+                config.DEFAULT_AGENT_PROMPT_FILE,
+                skill_dirs=self._skill_dirs,
+                tool_instructions=self.registry.tool_instructions(),
+            )
+            if agent_prompt is None:
+                self.system_prompt = self._default_system_prompt
+            else:
+                self.system_prompt = assemble_agent_prompt(
+                    self.project_dir,
+                    agent_prompt,
+                    context_paths=self._configured_context_paths,
+                )
+        else:
+            prompt_file = discover_agents(self._configured_agent_paths).get(name)
+            if prompt_file is None:
+                return
+            agent_prompt = load_agent_prompt(
+                prompt_file,
+                skill_dirs=self._skill_dirs,
+                tool_instructions=self.registry.tool_instructions(),
+                excluded_tools=self._agent_excluded_tools,
+            )
+            if agent_prompt is None:
+                return
+            self.system_prompt = assemble_agent_prompt(
+                self.project_dir,
+                agent_prompt,
+                context_paths=self._configured_context_paths,
+            )
+        self.store.system_prompt = self.system_prompt
 
     def _mode_prompts(self) -> dict[str, str]:
         from ..prompts import read_prompt_file
