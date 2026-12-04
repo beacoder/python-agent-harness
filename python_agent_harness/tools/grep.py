@@ -60,8 +60,8 @@ class Grep(Tool):
         "required": ["regex", "path"],
     }
 
-    # git grep regex dialect: PCRE here; GrepMac overrides both hooks
-    # (Apple's git is built without PCRE, see grep_mac.py).
+    # git grep regex dialect: PCRE here (also Git for Windows); GrepMac
+    # overrides both hooks (Apple's git is built without PCRE).
     git_regex_flag = "-P"
 
     def _git_regex(self, regex: str) -> str:
@@ -81,7 +81,7 @@ class Grep(Tool):
         git_root = _git_root(path)
         if git_root:
             rel = os.path.relpath(path, git_root)
-            pathspec = rel
+            pathspec = rel.replace(os.sep, "/")
             if glob and os.path.isdir(path):
                 pathspec = os.path.join(rel, glob).replace(os.sep, "/")
             cmd = [

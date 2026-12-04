@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from ..core.models import ImagePart, TextPart
+from .paths import msys_to_native
 
 # Maximum image file size: 20 MB (generous; most APIs accept up to ~20 MB).
 MAX_IMAGE_SIZE = 20 * 1024 * 1024
@@ -260,7 +261,7 @@ def _has_image_signature(data: bytes, media_type: str) -> bool:
 
 def _resolve_path(raw_path: str, project_dir: str) -> str:
     """Resolve a raw @path token to an absolute filesystem path."""
-    expanded = os.path.expanduser(raw_path)
+    expanded = msys_to_native(os.path.expanduser(raw_path))
     if os.path.isabs(expanded):
         return expanded
     return os.path.join(project_dir, expanded)

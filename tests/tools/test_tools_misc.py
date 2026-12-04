@@ -36,6 +36,14 @@ from python_agent_harness.tools.todo import TodoWrite
 from tests.support import session_sandbox  # noqa: F401,E402  (side-effect: redirect SESSION_DIR)
 
 
+def _platform_bash() -> type:
+    """The Bash tool class the registry uses on this platform."""
+    from python_agent_harness.tools.bash import Bash
+    from python_agent_harness.tools.bash_win import BashWin
+
+    return BashWin if sys.platform == "win32" else Bash
+
+
 class FakeSession:
     """Session double satisfying the ToolContext callback protocol."""
 
@@ -297,6 +305,7 @@ class TestAgentTool(unittest.TestCase):
         self.assertIn("Error: Task 'task' failed", result.wait())
 
 
+@unittest.skipIf(sys.platform == "win32", "process-group kill is POSIX-only")
 class TestBashInternals(unittest.TestCase):
     """Bash process-group kill, bounded output collection, and
     read-failure containment."""
@@ -702,7 +711,7 @@ class TestBashEnvScrubbing(unittest.TestCase):
     def test_printenv_does_not_reveal_secrets(self):
         """End to end through the real tool: the spawned shell sees
         neither the secret names nor their values."""
-        from python_agent_harness.tools.bash import Bash
+        Bash = _platform_bash()
 
         with tempfile.TemporaryDirectory() as d:
             sess = FakeSession()
@@ -721,7 +730,7 @@ class TestBashEnvScrubbing(unittest.TestCase):
         self.assertNotIn("SAFE_VAR", os.environ)
 
     def test_config_passthrough_reaches_the_command(self):
-        from python_agent_harness.tools.bash import Bash
+        Bash = _platform_bash()
 
         with tempfile.TemporaryDirectory() as d:
             cfg = os.path.join(d, "config.json")
@@ -758,7 +767,7 @@ class TestBashEnvScrubbing(unittest.TestCase):
     def test_unexpected_config_error_still_runs_and_strips(self):
         """Any failure resolving the passthrough list (here: a bogus
         config_path type) runs the command with secrets stripped."""
-        from python_agent_harness.tools.bash import Bash
+        Bash = _platform_bash()
 
         with tempfile.TemporaryDirectory() as d:
             sess = FakeSession()

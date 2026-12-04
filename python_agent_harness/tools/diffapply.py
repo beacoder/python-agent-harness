@@ -26,6 +26,8 @@ from __future__ import annotations
 import os
 import re
 
+from ..io.paths import msys_to_native
+
 _HUNK_HEADER_RE = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
 _FILE_OLD_RE = re.compile(r"^---[ \t]")
 _FILE_NEW_RE = re.compile(r"^\+\+\+[ \t]")
@@ -214,7 +216,7 @@ def _resolve_target(new_path: str, cwd: str, fallback_path: str | None) -> str:
         if name.startswith(prefix):
             name = name[len(prefix) :]
             break
-    name = os.path.expanduser(name)
+    name = msys_to_native(os.path.expanduser(name))
     if os.path.isabs(name):
         return name
     target = os.path.join(cwd, name)

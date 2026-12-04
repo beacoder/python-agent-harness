@@ -241,6 +241,7 @@ class TestBeforeTool(HookTestCase):
         time.sleep(1.3)
         self.assertFalse(marker.exists())
 
+    @unittest.skipIf(sys.platform == "win32", "os.setsid is POSIX-only")
     def test_detached_child_holding_pipes_does_not_freeze(self):
         child = f"{sys.executable} -c 'import os,time; os.setsid(); time.sleep(4)'"
         r = self.one("tool.before", f"{child} & sleep 30", timeout=0.3)
@@ -694,6 +695,7 @@ class TestAgentEndAsync(HookTestCase):
 # ---------------------------------------------------------------------------
 # SIGTERM before SIGKILL
 # ---------------------------------------------------------------------------
+@unittest.skipIf(sys.platform == "win32", "SIGTERM/trap semantics are POSIX-only")
 class TestGracefulStop(HookTestCase):
     def test_timeout_sends_sigterm_first(self):
         marker = self.path("cleaned-up")
@@ -1190,6 +1192,38 @@ class TestConfigLoading(HookTestCase):
         Path(self.config_path).write_text("{broken", encoding="utf-8")
         with self.assertRaises(ValueError):
             config.load_hooks(self.config_path)
+
+
+# ---------------------------------------------------------------------------
+# Windows stop path / output decoding (host-independent)
+# ---------------------------------------------------------------------------
+class TestWindowsStopAndDecode(unittest.TestCase):
+    def test_stop_with_tree_interrupts_then_kills(self):
+        from python_agent_harness.session import hooks
+
+        tree = mock.Mock()
+        proc = mock.Mock()
+        with mock.patch.object(hooks, "_signal_group") as sig:
+            hooks._stop(proc, [], tree)
+        self.assertEqual([c[0] for c in tree.method_calls], ["interrupt", "kill"])
+        sig.assert_not_called()
+        proc.wait.assert_called_once()
+
+    def test_capture_falls_back_to_console_codepage(self):
+        from python_agent_harness.session import hooks
+        from python_agent_harness.tools import winproc
+
+        cap = hooks._Capture()
+        cap.data.extend("Größe".encode("cp850"))
+        with mock.patch.object(winproc, "console_codec", return_value="cp850"):
+            self.assertEqual(cap.text(), "Größe")
+
+    def test_capture_utf8_unchanged(self):
+        from python_agent_harness.session import hooks
+
+        cap = hooks._Capture()
+        cap.data.extend("Größe".encode())
+        self.assertEqual(cap.text(), "Größe")
 
 
 if __name__ == "__main__":

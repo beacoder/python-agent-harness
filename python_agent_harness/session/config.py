@@ -4,10 +4,27 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 from collections.abc import Iterable
 from pathlib import Path
 
 from ..mcp.config import MCPConfig
+
+# XDG_DATA_HOME / XDG_CONFIG_HOME override on every platform.
+if sys.platform == "win32":
+    _DATA_HOME = Path(
+        os.environ.get("XDG_DATA_HOME")
+        or os.environ.get("LOCALAPPDATA")
+        or Path.home() / "AppData" / "Local"
+    )
+    _CONFIG_HOME = Path(
+        os.environ.get("XDG_CONFIG_HOME")
+        or os.environ.get("APPDATA")
+        or Path.home() / "AppData" / "Roaming"
+    )
+else:
+    _DATA_HOME = Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local" / "share"))
+    _CONFIG_HOME = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config"))
 
 # ---- context management -------------------------------------------------
 CONTEXT_TRIGGER = 0.80
@@ -72,7 +89,7 @@ CALIBRATION_MIN = 0.5
 CALIBRATION_MAX = 3.0
 
 # ---- sessions ---------------------------------------------------------------
-SESSION_DIR = Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local" / "share"))
+SESSION_DIR = _DATA_HOME
 SESSION_SUBDIR = "python-agent-harness/sessions"
 AUTO_SAVE_SESSION = True
 # auto_save is called after every round; the full-conversation rewrite is
@@ -227,9 +244,7 @@ DEFAULT_AGENT_PROMPT_FILE = PROMPTS_DIR / "agent.md"
 DEFAULT_SUBAGENT_PROMPT_FILE = PROMPTS_DIR / "subagent.md"
 
 # ---- configuration file ---------------------------------------------------------
-CONFIG_DIR = (
-    Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "python-agent-harness"
-)
+CONFIG_DIR = _CONFIG_HOME / "python-agent-harness"
 CONFIG_FILE = CONFIG_DIR / "config.json"
 
 DEFAULT_LLM: dict = {

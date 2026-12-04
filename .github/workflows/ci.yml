@@ -16,7 +16,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: [ubuntu-latest, macos-latest, windows-latest]
     steps:
       - uses: actions/checkout@v7
 
@@ -41,7 +41,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: [ubuntu-latest, macos-latest, windows-latest]
     steps:
       - uses: actions/checkout@v7
 
@@ -64,7 +64,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: [ubuntu-latest, macos-latest, windows-latest]
         python-version: ["3.11", "3.12", "3.13"]
     steps:
       - uses: actions/checkout@v7
@@ -85,8 +85,16 @@ jobs:
         run: coverage run -m unittest discover -t . -s tests -v
 
       # `coverage report` enforces `fail_under` (95% from pyproject.toml).
+      # Windows gets 90%: the POSIX-only code (bash.py collector, termios
+      # mouse) is imported there but never runs.
       - name: Coverage report (enforces fail_under)
-        run: coverage report
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            coverage report --fail-under=90
+          else
+            coverage report
+          fi
 
       - name: Coverage XML
         if: always()
@@ -106,7 +114,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: [ubuntu-latest, macos-latest, windows-latest]
     steps:
       - uses: actions/checkout@v7
 
@@ -122,8 +130,12 @@ jobs:
       - name: Install the built wheel into a clean venv
         shell: bash
         run: |
-          python -m venv /tmp/wheeltest
-          VENV_PY=/tmp/wheeltest/bin/python
+          python -m venv wheeltest
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            VENV_PY=wheeltest/Scripts/python
+          else
+            VENV_PY=wheeltest/bin/python
+          fi
           "$VENV_PY" -m pip install --upgrade pip
           "$VENV_PY" -m pip install dist/*.whl
 
@@ -136,13 +148,19 @@ jobs:
           set -euxo pipefail
           NEUTRAL_DIR=$(mktemp -d)
           cd "$NEUTRAL_DIR"
-          BIN=/tmp/wheeltest/bin/python-agent-harness
+          # Absolute: the smoke test runs from NEUTRAL_DIR, not the checkout.
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            BIN="$GITHUB_WORKSPACE/wheeltest/Scripts/python-agent-harness.exe"
+            PY="$GITHUB_WORKSPACE/wheeltest/Scripts/python"
+          else
+            BIN="$GITHUB_WORKSPACE/wheeltest/bin/python-agent-harness"
+            PY="$GITHUB_WORKSPACE/wheeltest/bin/python"
+          fi
           # Console script is installed and importable
           "$BIN" --help
           # Config subcommand runs without any API key / network
           "$BIN" config
           # Module entry point works too
-          PY=/tmp/wheeltest/bin/python
           "$PY" -m python_agent_harness --help
           # Import resolves to the INSTALLED wheel + bundled prompts shipped
           "$PY" - <<'PY'
@@ -168,7 +186,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: [ubuntu-latest, macos-latest, windows-latest]
     steps:
       - uses: actions/checkout@v7
 

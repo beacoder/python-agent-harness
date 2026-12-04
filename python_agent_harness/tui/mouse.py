@@ -26,10 +26,15 @@ import contextlib
 import os
 import re
 import select
-import termios
+import sys
 import threading
-import tty
 from typing import Any
+
+# POSIX-only; on Windows every use is behind a win32 early return (no
+# mouse clicks there, the panel still renders).
+if sys.platform != "win32":
+    import termios
+    import tty
 
 ENABLE = "\x1b[?1000h\x1b[?1006h"
 DISABLE = "\x1b[?1006l\x1b[?1000l"
@@ -227,6 +232,8 @@ class MouseSession:
         Dumb terminals (``TERM=dumb``/unset) and non-tty stdin (piped
         input, the test suite) have no terminal to put in mouse mode.
         """
+        if sys.platform == "win32":
+            return False
         if getattr(self.console, "is_dumb_terminal", False):
             return False
         try:
@@ -244,6 +251,8 @@ class MouseSession:
 
     def enable(self) -> bool:
         """Turn mouse reporting on and start the reader thread."""
+        if sys.platform == "win32":
+            return False
         with self._lock:
             if self._active or not self.supported():
                 return self._active
@@ -318,6 +327,8 @@ class MouseSession:
     # internals
     # ------------------------------------------------------------------
     def _restore_terminal(self) -> None:
+        if sys.platform == "win32":
+            return
         if self._saved_attrs is not None:
             # TCSANOW, not TCSADRAIN: draining waits for the panel's
             # pending output to be consumed by the terminal, which can
@@ -344,6 +355,8 @@ class MouseSession:
                     lock.release()
 
     def _read_loop(self) -> None:
+        if sys.platform == "win32":
+            return  # select() on a console fd is unsupported
         carry = b""
         while not self._stop.is_set():
             try:

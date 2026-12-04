@@ -8,6 +8,7 @@ from abc import ABC, abstractmethod
 from typing import Any, Protocol, runtime_checkable
 
 from ..core.models import ToolSpec
+from ..io.paths import msys_to_native
 
 
 def resolve_path(raw: str, cwd: str) -> str:
@@ -18,9 +19,10 @@ def resolve_path(raw: str, cwd: str) -> str:
     ``Bash`` runs in -- NOT the process working directory, which differs
     under ``--project`` or after a project switch.  An absolute path is
     unaffected (``os.path.join`` discards *cwd*).  Symlinks are resolved,
-    which the atomic writers require (see ``atomic_write_text``).
+    which the atomic writers require (see ``atomic_write_text``).  On
+    Windows, Git Bash spellings (``/c/...``) map to their drive.
     """
-    return os.path.realpath(os.path.join(cwd, os.path.expanduser(raw)))
+    return os.path.realpath(os.path.join(cwd, msys_to_native(os.path.expanduser(raw))))
 
 
 class PendingToolResult:

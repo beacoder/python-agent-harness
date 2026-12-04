@@ -112,7 +112,7 @@ class TestBashAsync(unittest.TestCase):
             start = time.monotonic()
             delivered = result.wait()
             elapsed = time.monotonic() - start
-            self.assertLess(elapsed, 5)  # killpg unblocked the wait promptly
+            self.assertLess(elapsed, 5)  # the tree kill unblocked the wait promptly
             self.assertIn("cancelled", delivered)
 
     def test_deliver_is_idempotent(self):

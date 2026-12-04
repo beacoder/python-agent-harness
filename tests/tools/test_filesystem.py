@@ -658,6 +658,7 @@ class TestReadTool(unittest.TestCase):
         hasattr(os, "geteuid") and os.geteuid() == 0,
         "root bypasses file permission checks",
     )
+    @unittest.skipIf(sys.platform == "win32", "chmod 0o000 does not deny reads on Windows")
     def test_unreadable_file_returns_error_not_crash(self):
         """Test that unreadable files return an error without crashing."""
         p = os.path.join(self.tmp.name, "secret.txt")
@@ -2215,6 +2216,7 @@ class TestWritesAreAtomic(unittest.TestCase):
         self.assertEqual(self._contents(), "line1\nCHANGED\nline3\n")
         self.assertEqual(self._strays(), [])
 
+    @unittest.skipIf(sys.platform == "win32", "POSIX permission bits are not enforced on Windows")
     def test_edit_preserves_permission_bits(self):
         # the replacement is a fresh temp file, so its mode must be copied
         # from the original -- an edited script has to stay executable.
@@ -2337,6 +2339,7 @@ class TestAtomicWriteText(unittest.TestCase):
         for name in seen:
             self.assertTrue(name.startswith(self.path) and name.endswith(".tmp"), name)
 
+    @unittest.skipIf(sys.platform == "win32", "POSIX permission bits are not enforced on Windows")
     def test_existing_mode_is_inherited(self):
         # assert the inode really was replaced, otherwise this would also
         # pass for an in-place write (which preserves the mode trivially)
@@ -2358,10 +2361,11 @@ class TestAtomicWriteText(unittest.TestCase):
             self.assertEqual(f.read(), self.orig)
         self.assertEqual(self._strays(), [])
 
+    @unittest.skipIf(sys.platform == "win32", "chmod 0o500 does not deny writes on Windows")
     def test_directory_not_writable_fails_safely(self):
         # the temp file needs a writable DIRECTORY; when it is not, the
         # helper must fail without touching the original.
-        if os.geteuid() == 0:
+        if hasattr(os, "geteuid") and os.geteuid() == 0:
             self.skipTest("root ignores directory permissions")
         os.chmod(self.tmp.name, 0o500)
         try:

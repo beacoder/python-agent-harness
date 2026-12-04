@@ -7,8 +7,10 @@
       "agent.end":   [{"command": "notify-send 'agent done'"}]
     }
 
-Each command runs via ``/bin/sh -c`` in the project dir, gets the event as
-JSON on stdin and ``PAH_HOOK_EVENT`` / ``PAH_PROJECT_DIR`` in its env.
+Each command runs via ``/bin/sh -c`` (POSIX) or the best available shell
+(Git Bash > PowerShell > cmd, same chain as the Bash tool; Windows) in
+the project dir, gets the event as JSON on stdin and ``PAH_HOOK_EVENT``
+/ ``PAH_PROJECT_DIR`` in its env.
 Secret-looking env vars are removed (Bash tool's filter) unless listed in
 the hook's ``env_passthrough``.
 
@@ -45,8 +47,9 @@ Behavior:
   are never delivered, so their tool.after hooks do not run even when
   the tool already executed.
 - Stopping (timeout, Ctrl-C): SIGTERM to the process group, SIGKILL
-  after 0.5s.  Ctrl-C acts within ~0.1s; an interrupted tool.before
-  blocks its call.  A hook is done when its shell exits.
+  after 0.5s (POSIX); CTRL_BREAK, then a Job Object kill (Windows).  Ctrl-C
+  acts within ~0.1s; an interrupted tool.before blocks its call.  A
+  hook is done when its shell exits.
 - Output: 64 KiB kept per stream; at most 8000 chars reach the model.
 - agent.end runs on a background thread, is never interrupted, and gets
   ``status`` (``done``/``error``/``cancelled``/``superseded``; error =
@@ -68,11 +71,15 @@ import os
 import re
 import signal
 import subprocess
+import sys
 import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
+
+if TYPE_CHECKING:
+    from ..tools.winproc import ProcessTree
 
 EVENTS = ("tool.before", "tool.after", "agent.start", "agent.end")
 TOOL_EVENTS = ("tool.before", "tool.after")
@@ -196,7 +203,9 @@ class _Capture:
         self.dropped = False
 
     def text(self) -> str:
-        text = self.data.decode("utf-8", "replace")
+        from ..tools.winproc import decode_output  # UTF-8, else console code page
+
+        text = decode_output(bytes(self.data))
         if self.dropped:
             text += "\n… [output beyond the capture limit discarded]"
         return text
@@ -217,18 +226,37 @@ def _run(
         data = json.dumps(payload, ensure_ascii=False, default=str).encode("utf-8", "replace")
     except (TypeError, ValueError, RecursionError) as e:
         return _Outcome(None, error=f"payload not serializable: {e}")
-    try:
-        proc = subprocess.Popen(
-            ["/bin/sh", "-c", hook.command],
-            cwd=cwd if os.path.isdir(cwd) else None,
-            env={**env, "PAH_HOOK_EVENT": hook.event, "PAH_PROJECT_DIR": cwd},
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            start_new_session=True,  # own group: signals reach all it spawned
-        )
-    except (OSError, ValueError) as e:  # ValueError: NUL in the command
-        return _Outcome(None, error=f"cannot start: {e}")
+    tree: ProcessTree | None = None
+    if sys.platform == "win32":
+        from ..tools.winproc import ProcessTree, find_shell, shell_args  # lazy: import cycle
+
+        # own console process group: a console Ctrl-C must not reach it
+        try:
+            proc = subprocess.Popen(
+                shell_args(find_shell(), hook.command),
+                cwd=cwd if os.path.isdir(cwd) else None,
+                env={**env, "PAH_HOOK_EVENT": hook.event, "PAH_PROJECT_DIR": cwd},
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                creationflags=subprocess.CREATE_NEW_PROCESS_GROUP,
+            )
+        except (OSError, ValueError) as e:
+            return _Outcome(None, error=f"cannot start: {e}")
+        tree = ProcessTree(proc)
+    else:
+        try:
+            proc = subprocess.Popen(
+                ["/bin/sh", "-c", hook.command],
+                cwd=cwd if os.path.isdir(cwd) else None,
+                env={**env, "PAH_HOOK_EVENT": hook.event, "PAH_PROJECT_DIR": cwd},
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                start_new_session=True,  # own group: signals reach all it spawned
+            )
+        except (OSError, ValueError) as e:  # ValueError: NUL in the command
+            return _Outcome(None, error=f"cannot start: {e}")
     out, err = _Capture(), _Capture()
     readers = [_start_reader(proc.stdout, out), _start_reader(proc.stderr, err)]
     _start_writer(proc.stdin, data)
@@ -247,13 +275,15 @@ def _run(
         elif time.monotonic() >= deadline:
             error = f"timed out after {hook.timeout:g}s"
         if error is not None:
-            _stop(proc, readers)
+            _stop(proc, readers, tree)
             break
     # pipes normally close with the shell; a background job holding them
     # costs at most this much
     drain_end = time.monotonic() + _DRAIN_AFTER_EXIT
     for reader in readers:
         reader.join(max(0.0, drain_end - time.monotonic()))
+    if tree is not None:
+        tree.close()
     if error is not None:
         return _Outcome(None, error=error, cancelled=was_cancelled)
     return _Outcome(proc.returncode, out.text(), err.text())
@@ -297,19 +327,38 @@ def _start_writer(stream: Any, data: bytes) -> None:
 
 
 def _signal_group(proc: subprocess.Popen[bytes], sig: int) -> None:
+    if sys.platform == "win32":
+        return  # no process groups; _stop uses ProcessTree instead
     with contextlib.suppress(ProcessLookupError, PermissionError):
         os.killpg(proc.pid, sig)
 
 
-def _stop(proc: subprocess.Popen[bytes], readers: list[threading.Thread]) -> None:
-    """SIGTERM the group, wait up to _TERM_GRACE for its pipes to close,
-    SIGKILL, then reap.  Reaping last keeps the pid (= group id) from
-    being reused, so the signals cannot hit an unrelated process."""
-    _signal_group(proc, signal.SIGTERM)
-    grace_end = time.monotonic() + _TERM_GRACE
-    for reader in readers:
-        reader.join(max(0.0, grace_end - time.monotonic()))
-    _signal_group(proc, signal.SIGKILL)
+def _stop(
+    proc: subprocess.Popen[bytes],
+    readers: list[threading.Thread],
+    tree: ProcessTree | None = None,
+) -> None:
+    """Stop the hook's whole process tree, then reap.
+
+    POSIX: SIGTERM the group, wait up to _TERM_GRACE for its pipes to
+    close, SIGKILL.  Reaping last keeps the pid (= group id) from being
+    reused, so the signals cannot hit an unrelated process.
+
+    Windows (TREE given): CTRL_BREAK, same grace, then kill the Job
+    Object (which also reaches children whose parent already exited).
+    """
+    if tree is not None:
+        tree.interrupt()
+        grace_end = time.monotonic() + _TERM_GRACE
+        for reader in readers:
+            reader.join(max(0.0, grace_end - time.monotonic()))
+        tree.kill()
+    elif sys.platform != "win32":
+        _signal_group(proc, signal.SIGTERM)
+        grace_end = time.monotonic() + _TERM_GRACE
+        for reader in readers:
+            reader.join(max(0.0, grace_end - time.monotonic()))
+        _signal_group(proc, signal.SIGKILL)
     with contextlib.suppress(subprocess.TimeoutExpired, OSError):
         proc.wait(timeout=_REAP_TIMEOUT)
 

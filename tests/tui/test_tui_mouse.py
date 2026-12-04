@@ -129,6 +129,7 @@ class TestMouseParsing(unittest.TestCase):
         self.assertEqual(text, "hi")
 
 
+@unittest.skipIf(sys.platform == "win32", "mouse reporting is POSIX-only (termios/tty/select)")
 class TestMouseSession(unittest.TestCase):
     def test_supported_is_false_without_a_tty(self):
         console = Console(file=io.StringIO(), width=80)

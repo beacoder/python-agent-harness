@@ -121,6 +121,7 @@ class TestProjectRelativePaths(unittest.TestCase):
                 self.assertEqual(Session._tool_path(stub, name, args), expected)
 
 
+@unittest.skipIf(sys.platform == "win32", "process-group kill is POSIX-only")
 class TestBashReaderCrashKillsGroup(unittest.TestCase):
     def test_reader_exception_kills_process_group(self) -> None:
         """If the output reader raises, nothing can cancel or time out
