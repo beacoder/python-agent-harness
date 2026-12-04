@@ -84,9 +84,10 @@ jobs:
       - name: Run tests with coverage
         run: coverage run -m unittest discover -t . -s tests -v
 
-      # `coverage report` enforces `fail_under` (95% from pyproject.toml).
-      # Windows gets 90%: the POSIX-only code (bash.py collector, termios
-      # mouse) is imported there but never runs.
+      # `coverage report` is the ONE place the gate is enforced: it reads
+      # `fail_under` (95% from pyproject.toml), except on Windows which gets
+      # 90% because the POSIX-only code (bash.py collector, termios mouse) is
+      # imported there but never runs.
       - name: Coverage report (enforces fail_under)
         shell: bash
         run: |
@@ -96,9 +97,12 @@ jobs:
             coverage report
           fi
 
+      # Artifact only: without --fail-under=0 this step would re-apply
+      # pyproject's 95% and fail the Windows job at 94% *after* the gate above
+      # already passed with its own platform threshold.
       - name: Coverage XML
         if: always()
-        run: coverage xml
+        run: coverage xml --fail-under=0
 
       - name: Upload coverage report
         if: always()
