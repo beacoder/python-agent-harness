@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING
 
 from ..core.models import Message
 from ..io import persistence
+from ..io.paths import msys_to_native
 
 if TYPE_CHECKING:
     from .controller import Controller
@@ -57,7 +58,7 @@ def resolve_session_path(spec: str) -> str | None:
     """
     if not spec or spec in ("--latest", "latest"):
         return persistence.SessionPersistence.latest_session()
-    expanded = os.path.expanduser(spec)
+    expanded = os.path.expanduser(msys_to_native(spec))
     if os.path.isfile(expanded):
         return expanded
     return persistence.find_session_by_title(spec)

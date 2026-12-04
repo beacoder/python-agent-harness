@@ -11,6 +11,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))  # repo root
 
 import tests  # noqa: F401,E402  (side-effect: hermetic config, see tests/__init__.py)
+from python_agent_harness.io.paths import msys_to_native
 from python_agent_harness.session import config
 
 ENV_KEYS = [
@@ -243,6 +244,22 @@ class TestConfigFile(unittest.TestCase):
             [os.path.abspath(os.path.expanduser("~/a")), os.path.abspath("rel/b")],
         )
         self.assertEqual(config.resolve_dirs(None), [])
+
+    def test_path_settings_accept_msys_drive_paths(self):
+        """Git Bash users write /c/Users/x; it must reach the filesystem as native."""
+        msys = "/c/Users/example/skills"
+        native = msys_to_native(msys)
+        self.assertEqual(config.resolve_dirs([msys]), [os.path.abspath(native)])
+        self.assertEqual(config.expand_paths(msys), (os.path.abspath(native),))
+
+    def test_config_path_accepts_msys_drive_path(self):
+        msys = "/c/Users/example/config.json"
+        self.assertEqual(config._config_path(msys), Path(msys_to_native(msys)))
+
+    def test_env_config_path_accepts_msys_drive_path(self):
+        msys = "/c/Users/example/config.json"
+        with mock.patch.dict(os.environ, {"PYTHON_AGENT_HARNESS_CONFIG": msys}):
+            self.assertEqual(config._config_path(), Path(msys_to_native(msys)))
 
     def test_template_contains_llm(self):
         self.assertIn('"llm"', config.render_config_template("/tmp/x.json"))

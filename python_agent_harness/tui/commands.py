@@ -27,6 +27,7 @@ from ..entry.restore import (
     resolve_session_path,
 )
 from ..io.attachments import parse_at_references
+from ..io.paths import msys_to_native
 from ..io.persistence import (
     SessionPersistence,
     parse_saved_body,
@@ -291,7 +292,7 @@ class CommandMixin:
                     return None, None
                 extra = " ".join(rest[1:]) if len(rest) > 1 else None
             return project, extra
-        first_is_dir = os.path.isdir(os.path.abspath(os.path.expanduser(parts[0])))
+        first_is_dir = os.path.isdir(os.path.abspath(os.path.expanduser(msys_to_native(parts[0]))))
         if first_is_dir:
             return parts[0], " ".join(parts[1:]) or None
         return None, " ".join(parts)
@@ -318,7 +319,7 @@ class CommandMixin:
             )
             return
         if project:
-            project = os.path.abspath(os.path.expanduser(project))
+            project = os.path.abspath(os.path.expanduser(msys_to_native(project)))
         cwd, prompt, kickoff = cmd.prepare(
             project_dir=project or self._controller.project_dir, extra=extra
         )

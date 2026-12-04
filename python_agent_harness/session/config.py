@@ -8,6 +8,7 @@ import sys
 from collections.abc import Iterable
 from pathlib import Path
 
+from ..io.paths import msys_to_native
 from ..mcp.config import MCPConfig
 
 # XDG_DATA_HOME / XDG_CONFIG_HOME override on every platform.
@@ -316,10 +317,10 @@ _SUBAGENT_ENV_OVERRIDES = {
 def _config_path(path: str | os.PathLike | None = None) -> Path:
     """Resolve the config file path: explicit arg > $PYTHON_AGENT_HARNESS_CONFIG > default."""
     if path:
-        return Path(path).expanduser()
+        return Path(msys_to_native(os.fspath(path))).expanduser()
     env = os.environ.get("PYTHON_AGENT_HARNESS_CONFIG")
     if env:
-        return Path(env).expanduser()
+        return Path(msys_to_native(env)).expanduser()
     return CONFIG_FILE
 
 
@@ -564,7 +565,7 @@ def expand_paths(value: object) -> tuple[str, ...]:
     else:
         return ()
     return tuple(
-        os.path.abspath(os.path.expanduser(item.strip()))
+        os.path.abspath(os.path.expanduser(msys_to_native(item.strip())))
         for item in items
         if isinstance(item, str) and item.strip()
     )
@@ -588,7 +589,7 @@ def as_dirs(value: PathsArg) -> list[str]:
 
 def resolve_dirs(value: PathsArg) -> list[str]:
     """``as_dirs`` plus ``~`` expansion and absolutization (relative to the cwd)."""
-    return [os.path.abspath(os.path.expanduser(d)) for d in as_dirs(value)]
+    return [os.path.abspath(os.path.expanduser(msys_to_native(d))) for d in as_dirs(value)]
 
 
 # Pre-list key names: no longer read, only reported (see legacy_paths_warnings).

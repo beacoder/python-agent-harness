@@ -22,6 +22,7 @@ import argparse
 import os
 import sys
 
+from ..io.paths import msys_to_native
 from ..llm.client import Client
 from ..prompts import RESERVED_AGENT_NAME
 from ..session import config
@@ -87,7 +88,7 @@ def make_session(
     from ..prompts import assemble_agent_prompt, load_agent_prompt
     from ..session.session import find_skill_dirs
 
-    abs_project = os.path.abspath(os.path.expanduser(project_dir))
+    abs_project = os.path.abspath(os.path.expanduser(msys_to_native(project_dir)))
     skill_dirs = find_skill_dirs(abs_project, paths.get("skill_paths"))
     registry = default_registry()
     tool_instructions = registry.tool_instructions()
@@ -486,7 +487,13 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_config = sub.add_parser("config", help="show effective LLM config or write a template file")
     p_config.add_argument("--init", action="store_true", help="write a config template")
-    p_config.add_argument("--path", metavar="PATH", help="config file path")
+    p_config.add_argument(
+        "--path",
+        "--config",
+        dest="path",
+        metavar="PATH",
+        help="config file path",
+    )
     p_config.set_defaults(func=cmd_config)
 
     p_serve = sub.add_parser(

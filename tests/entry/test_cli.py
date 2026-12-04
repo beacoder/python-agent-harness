@@ -12,6 +12,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))  # repo root
 
 from python_agent_harness.entry import cli
+from python_agent_harness.io.paths import msys_to_native
 from python_agent_harness.session import config
 from tests.support import (
     plan_cleanup,  # noqa: F401,E402  (side-effect: auto-remove /tmp plan dirs)
@@ -313,6 +314,16 @@ class TestMakeSessionPromptDefaults(unittest.TestCase):
         cmd = find_command("explain")
         self.assertIsNotNone(cmd)
         self.assertEqual(cmd.name, "explain")
+
+
+class TestMsysPathTranslation(unittest.TestCase):
+    """Git Bash passes /c/Users/... paths; the CLI must resolve them natively."""
+
+    def test_project_dir_accepts_msys_drive_path(self):
+        with tempfile.TemporaryDirectory() as d:
+            msys = "/" + d[0].lower() + d[2:].replace("\\", "/")
+            session = cli.make_session(msys, stream=False)
+        self.assertEqual(session.project_dir, os.path.abspath(msys_to_native(msys)))
 
 
 class TestCommandToolAvailability(unittest.TestCase):

@@ -212,7 +212,7 @@ Most of [opencode](https://github.com/anomalyco/opencode)'s prompts and core beh
 Native Windows 10/11 is supported — no WSL required. [Git for Windows](https://git-scm.com/download/win) is strongly recommended.
 
 - **Shell** — the `Bash` tool and hooks pick, in order: **Git Bash** → **PowerShell** (`pwsh`/`powershell`) → **cmd.exe**. With Git Bash installed, POSIX commands (`sleep`, `&&`, `$VAR`) work as usual; otherwise write hooks and `Bash` calls for PowerShell or cmd.
-- **Paths** — `/` and `\` are both accepted by the tools, `@file` attachments, and tab completion. MSYS-style drive paths (as printed by Git Bash) are translated: `/d/workspace` → `D:/workspace`.
+- **Paths** — `/` and `\` are both accepted by the tools, `@file` attachments, tab completion, and the `--config` / `--project` / `--restore` flags. MSYS-style drive paths (as printed by Git Bash) are translated: `/d/workspace` → `D:/workspace`.
 - **Config & sessions** — `%APPDATA%\python-agent-harness\config.json` and `%LOCALAPPDATA%\python-agent-harness\sessions\`. `XDG_CONFIG_HOME` / `XDG_DATA_HOME` still take precedence. LLM request logs go to `%TEMP%` unless `LLM_LOG_DIR` is set.
 - **Tools** — Windows lacks GNU `patch` / `tree` / `grep` and POSIX `find`, so `Edit`, `Glob`, `Grep`, and `Bash` use native implementations: git-delegated where possible, pure Python otherwise. Having `git` installed is recommended.
 - **Mouse** — terminal mouse reporting is unavailable on Windows (no `termios`); the TUI is keyboard-only there.
