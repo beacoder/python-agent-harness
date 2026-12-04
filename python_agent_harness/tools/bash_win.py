@@ -1,11 +1,6 @@
-"""Windows Bash tool: Git Bash first, then PowerShell, then cmd.exe.
-
-Same name, parameters, async contract and head+tail output bound as the
-POSIX ``Bash``, which needs ``select`` on pipes, process groups and
-``/bin/sh``.  Here a reader thread blocks on the pipe while the
-deliverer polls cancel/timeouts, and the process tree is killed via
-``winproc.ProcessTree``.
-"""
+"""Windows Bash tool: Git Bash > PowerShell > cmd.exe.  Same contract as
+the POSIX ``Bash``, but a reader thread replaces ``select`` and the tree
+is killed via ``winproc.ProcessTree``."""
 
 from __future__ import annotations
 
@@ -35,8 +30,7 @@ from .winproc import OutputDecoder, ProcessTree, find_shell, shell_args
 _POLL_INTERVAL = 0.02  # seconds between cancel/exit checks
 _KILL_GRACE = 2.0  # seconds between CTRL_BREAK and the forced tree kill
 
-# Dialect notes appended to the instructions when Git Bash is unavailable:
-# the model defaults to bash, so it must be told what it actually has.
+# appended to the instructions when Git Bash is unavailable
 _SHELL_NOTES = {
     "PowerShell": (
         "\n**Shell note:** Commands run in PowerShell, not bash. Unix "
@@ -137,11 +131,8 @@ class _OutputCollector:
 
 
 def _collect(proc: subprocess.Popen, cancel: threading.Event | None) -> tuple[str, str]:
-    """(text, status), same contract as the POSIX collector.
-
-    After the shell exits the pipe is drained for ``_DRAIN_GRACE`` only:
-    a detached child holding it open leaves just the daemon reader behind.
-    """
+    """(text, status) as the POSIX collector; the pipe is drained for
+    ``_DRAIN_GRACE`` after the shell exits."""
     stdout = proc.stdout
     if stdout is None:  # unreachable (stdout=PIPE), kept for the type checker
         return "", "ok"
@@ -220,9 +211,8 @@ class BashWin(_BashPosix):
         pending = PendingToolResult()
 
         def deliverer() -> None:
-            """Collect, kill if needed, deliver.  The kill happens in the
-            thread that saw the condition, so no watcher race can leave
-            the tree alive (see the POSIX tool)."""
+            """Collect, kill if needed, deliver -- the killing thread saw the
+            condition, so no watcher race can leave the tree alive."""
             try:
                 out, status = _collect(proc, cancel)
             except Exception as e:  # noqa: BLE001 - delivered as an error string

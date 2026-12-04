@@ -40,15 +40,8 @@ def _fwd(*parts: str) -> str:
 
 
 def _fwd_real(*parts: str) -> str:
-    """Like ``_fwd``, for a path the tool resolved with ``realpath``.
-
-    ``GlobWin`` realpaths its search path, and GitHub's Windows runners
-    hand out ``TEMP`` in 8.3 short form (``C:\\Users\\RUNNER~1\\...``):
-    realpath expands that to ``C:\\Users\\runneradmin\\...``.  Comparing
-    against the raw tempdir spelling would fail there while passing on a
-    host whose temp path is already long.  (Grep's backends walk the path
-    as given, so those assertions keep using ``_fwd``.)
-    """
+    """Like ``_fwd``, for a path the tool realpath'ed (runners hand out
+    TEMP in 8.3 short form; Grep keeps plain ``_fwd``)."""
     return _fwd(os.path.realpath(os.path.join(*parts)))
 
 

@@ -16,9 +16,8 @@ _TIME_LIMIT = 60.0  # seconds, as the CLI fallbacks' subprocess timeout
 
 class GlobWin(GlobTool):
     def _walk_fallback(self, pattern: str, base: str, depth: object) -> str:
-        """Same results as the ``find``/``tree`` fallbacks: hidden entries
-        skipped, case-insensitive, newest first; each real directory is
-        visited once so symlink loops terminate."""
+        """As the find/tree fallbacks: hidden skipped, case-insensitive,
+        newest first, each real directory visited once."""
         max_depth = depth if _natnump(depth) else None
         matches: list[tuple[float, str]] = []
         seen: set[str] = set()

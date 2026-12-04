@@ -36,11 +36,7 @@ def _ctx(session: FakeSession | None = None) -> ToolContext:
     return ToolContext(session or FakeSession())
 
 
-# The shell ``BashWin`` would really use here.  ``find_shell()`` resolves
-# Git Bash to an absolute path and rejects the WSL launcher — which is what
-# a bare ``bash`` resolves to when PATH has System32 before Git (GitHub's
-# Windows runners), so pinning ``["bash", "-c"]`` ran the command inside a
-# Linux VM that has neither the file nor the process tree.
+# the shell BashWin would really use (rejects the WSL stub on CI runners)
 _REAL_SHELL = wp.find_shell()
 _NEEDS_BASH = unittest.skipUnless(
     _REAL_SHELL[0] == "git bash",
@@ -56,13 +52,8 @@ def _win_tool(shell: tuple[str, list[str]] | None = None) -> bw.BashWin:
 
 
 class TestRealShellPin(unittest.TestCase):
-    """The run tests must use the shell ``find_shell()`` resolves.
-
-    Pinning a bare ``"bash"`` sent them into the WSL stub on GitHub's
-    Windows runners (System32 precedes Git on PATH): the command ran in a
-    Linux VM, so the pid file the test waits for never appeared and the
-    cancel assertion saw WSL's "no installed distributions" message.
-    """
+    """The run tests use the shell ``find_shell()`` resolves -- a bare
+    ``"bash"`` is the WSL stub on GitHub's Windows runners."""
 
     def test_resolved_shell_is_not_the_wsl_launcher(self):
         if _REAL_SHELL[0] != "git bash":

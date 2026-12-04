@@ -1,10 +1,5 @@
-"""Windows Grep tool: ``git grep -P``, then rg/grep, then pure Python.
-
-Git for Windows has PCRE2, so the base ``-P`` git path works.  The macOS
-ERE translation must not be used: its ``\\b`` -> ``[[:<:]]`` is BSD-only
-and Git for Windows' GNU regex rejects it.  Stock Windows has neither
-``rg`` nor ``grep`` on PATH, hence the pure-Python last resort.
-"""
+"""Windows Grep: git grep -P (Git for Windows has PCRE2), then rg/grep,
+then pure Python.  Not the macOS ERE translation (BSD-only syntax)."""
 
 from __future__ import annotations
 
@@ -35,8 +30,7 @@ def _expand_braces(pattern: str) -> list[str]:
 
 
 def _iter_files(path: str, deadline: float):
-    """Files under PATH (or PATH itself), hidden entries and symlink
-    loops skipped.  Stops yielding at DEADLINE."""
+    """Files under PATH, hidden entries and symlink loops skipped."""
     if os.path.isfile(path):
         yield path
         return
@@ -56,8 +50,8 @@ def _iter_files(path: str, deadline: float):
 
 
 def _search_file(path: str, rx: re.Pattern[str], context: int, shown: str) -> list[str]:
-    """grep-style lines for one file (``:`` matches, ``-`` context,
-    ``--`` between non-adjacent groups); empty for binary/unreadable."""
+    """grep-style lines for one file (':' match, '-' context); empty for
+    binary/unreadable."""
     try:
         with open(path, "rb") as f:
             if b"\0" in f.read(_BINARY_PROBE):

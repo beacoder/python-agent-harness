@@ -338,14 +338,9 @@ def _stop(
     readers: list[threading.Thread],
     tree: ProcessTree | None = None,
 ) -> None:
-    """Stop the hook's whole process tree, then reap.
-
-    POSIX: SIGTERM the group, wait up to _TERM_GRACE for its pipes to
-    close, SIGKILL.  Reaping last keeps the pid (= group id) from being
-    reused, so the signals cannot hit an unrelated process.
-
-    Windows (TREE given): CTRL_BREAK, same grace, then kill the Job
-    Object (which also reaches children whose parent already exited).
+    """Stop the hook's process tree, then reap.  POSIX: SIGTERM the group,
+    grace, SIGKILL (reap last, so the pid is not reused).  Windows: CTRL_BREAK,
+    grace, then kill the Job Object.
     """
     if tree is not None:
         tree.interrupt()

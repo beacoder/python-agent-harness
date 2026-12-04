@@ -1,9 +1,5 @@
-"""Windows process helpers shared by ``BashWin`` and the hook runner:
-shell detection and quoting, process-tree kill, and output decoding.
-
-Off Windows they degrade to no-ops / POSIX defaults, so the module
-imports and is testable everywhere.
-"""
+"""Windows helpers: shell detection/quoting, process-tree kill, output
+decoding.  Degrade to no-ops off Windows."""
 
 from __future__ import annotations
 
@@ -45,23 +41,16 @@ if sys.platform == "win32":  # pragma: no cover - Windows only
 # shell detection
 # ---------------------------------------------------------------------------
 def _is_wsl_launcher(path: str) -> bool:
-    """True for the WSL ``bash.exe`` (System32 / WindowsApps).
-
-    It runs the command in a Linux VM: different paths, no scrubbed env,
-    and out of reach of the Windows tree kill.
-    """
+    """True for the WSL bash.exe stub (System32 / WindowsApps), which runs
+    commands in a Linux VM, out of reach of the tree kill."""
     norm = path.replace("/", "\\").lower()
     system_root = (os.environ.get("SYSTEMROOT") or r"C:\Windows").replace("/", "\\").lower()
     return norm.startswith(system_root.rstrip("\\") + "\\") or "\\windowsapps\\" in norm
 
 
 def _git_bash() -> str | None:
-    """Git for Windows' ``bin\\bash.exe``, or None.
-
-    The installer's default PATH entry is ``<Git>\\cmd`` (git.exe only),
-    so bash is located relative to git.exe, then in the standard install
-    roots.
-    """
+    """Git for Windows' bash.exe, or None: found next to git.exe (PATH only
+    carries <Git>/cmd) and then in the standard install roots."""
     on_path = shutil.which("bash")
     if on_path and not _is_wsl_launcher(on_path):
         return on_path
@@ -96,13 +85,9 @@ def find_shell() -> tuple[str, list[str]]:
 
 
 def shell_args(shell: tuple[str, list[str]], command: str) -> str | list[str]:
-    """Popen ``args`` running COMMAND in SHELL.
-
-    cmd.exe ignores C-runtime quoting: with ``/s /c "<cmd>"`` it strips
-    exactly the outer quotes, so the command goes in as a raw string
-    (Popen passes strings to CreateProcess unchanged).  PowerShell gets
-    base64 UTF-16LE, which needs no quoting at all.
-    """
+    """Popen args running COMMAND in SHELL -- each shell needs its own
+    quoting (cmd.exe strips only the outer quotes; PowerShell gets
+    base64 UTF-16LE)."""
     label, prefix = shell
     if label == "cmd.exe":
         return subprocess.list2cmdline(prefix) + f' "{command}"'
@@ -141,13 +126,9 @@ def _ctrl_break(pid: int) -> None:
 
 
 def _create_job(pid: int) -> int | None:
-    """A new Job Object holding PID, or None (non-Windows / any failure).
-
-    Unlike ``taskkill /T``, a job also reaches children whose parent has
-    exited.  No KILL_ON_JOB_CLOSE: like the POSIX tool, a command that
-    completed normally may leave intended background processes running.
-    Children spawned before the assignment (a few ms) escape the job.
-    """
+    """A Job Object holding PID, or None.  Reaches children whose parent
+    already exited; no KILL_ON_JOB_CLOSE, so intended background
+    processes survive a normal exit."""
     if sys.platform == "win32":  # pragma: no cover - Windows only
         job = _k32.CreateJobObjectW(None, None)
         if not job:
@@ -210,10 +191,7 @@ class ProcessTree:
 # output decoding
 # ---------------------------------------------------------------------------
 def console_codec() -> str | None:
-    """Codec of the console output code page; None if UTF-8 or unknown.
-
-    cmd.exe and most native tools write this code page, not UTF-8.
-    """
+    """Codec of the console output code page; None if UTF-8 or unknown."""
     if sys.platform == "win32":  # pragma: no cover - Windows only
         cp = _k32.GetConsoleOutputCP() or _k32.GetOEMCP()
         if not cp or cp == 65001:

@@ -76,17 +76,132 @@ class TestTuiInput(unittest.TestCase):
             if os.path.exists(workbench_dir):
                 shutil.rmtree(workbench_dir)
 
-    def test_completer_plain_text_no_completion(self):
+    def test_completer_multiline_token(self):
+        """A path on a continuation line completes too (multiline prompt)."""
         from prompt_toolkit.document import Document
 
         from python_agent_harness.tui import SlashCompleter
 
-        c = SlashCompleter(get_project_dir=lambda: "/tmp/fakeproj")
-        for text in ("hello", "fix the /init bug", ""):
-            completions = list(
-                c.get_completions(Document(text=text, cursor_position=len(text)), None)
-            )
-            self.assertEqual(completions, [], f"unexpected completions for {text!r}")
+        with tempfile.TemporaryDirectory() as d:
+            os.makedirs(os.path.join(d, "docs"))
+            c = SlashCompleter(get_project_dir=lambda: d)
+            for text in ("explain this\ndoc", "explain this\n@doc", "/review x\ndoc"):
+                names = [
+                    x.text
+                    for x in c.get_completions(Document(text=text, cursor_position=len(text)), None)
+                ]
+                self.assertEqual(names, ["s/"], text)
+
+    @unittest.skipUnless(os.sep == "\\", "MSYS drive paths are a Windows concept")
+    def test_completer_msys_drive_path(self):
+        """``/d/workspace`` (Git Bash spelling) completes like ``D:/workspace``."""
+        from prompt_toolkit.document import Document
+
+        from python_agent_harness.tui import SlashCompleter
+
+        with tempfile.TemporaryDirectory() as d:
+            os.makedirs(os.path.join(d, "workspace", "proj"))
+            drive, rest = os.path.splitdrive(os.path.realpath(d))
+            msys = "/" + drive[0].lower() + rest.replace(os.sep, "/")
+            c = SlashCompleter(get_project_dir=lambda: d)
+
+            def texts(text: str) -> list[str]:
+                return [
+                    x.text
+                    for x in c.get_completions(Document(text=text, cursor_position=len(text)), None)
+                ]
+
+            self.assertEqual(texts(msys + "/workspace"), ["/"])
+            self.assertEqual(texts(msys + "/work"), ["space/"])
+            self.assertIn("proj/", texts(msys + "/workspace/"))  # not the drive root
+
+    def test_completer_plain_text_no_completion(self):
+        """Prose and an empty prompt complete nothing."""
+        from prompt_toolkit.document import Document
+
+        from python_agent_harness.tui import SlashCompleter
+
+        with tempfile.TemporaryDirectory() as d:
+            open(os.path.join(d, "README.md"), "w").close()
+            c = SlashCompleter(get_project_dir=lambda: d)
+            for text in ("hello", "hello world", "fix the ", ""):
+                completions = list(
+                    c.get_completions(Document(text=text, cursor_position=len(text)), None)
+                )
+                self.assertEqual(completions, [], f"unexpected completions for {text!r}")
+
+    def test_completer_bare_directory_name(self):
+        """A bare name completes without a separator typed (bash-style)."""
+        from prompt_toolkit.document import Document
+
+        from python_agent_harness.tui import SlashCompleter
+
+        with tempfile.TemporaryDirectory() as d:
+            os.makedirs(os.path.join(d, "docs", "sub"))
+            open(os.path.join(d, "README.md"), "w").close()
+            c = SlashCompleter(get_project_dir=lambda: d)
+
+            def texts(text: str) -> list[str]:
+                return [
+                    x.text
+                    for x in c.get_completions(Document(text=text, cursor_position=len(text)), None)
+                ]
+
+            self.assertEqual(texts("docs"), ["/"])  # completes the separator
+            self.assertIn("sub/", texts("docs/"))  # then drills in
+            self.assertEqual(texts("doc"), ["s/"])  # prefix: only the tail
+            self.assertEqual(texts("REA"), ["DME.md"])  # files too
+
+    def test_completer_relative_dir_resolves_against_project_not_cwd(self):
+        """Relative tokens resolve against the project dir, not the cwd."""
+        from prompt_toolkit.document import Document
+
+        from python_agent_harness.tui import SlashCompleter
+
+        with tempfile.TemporaryDirectory() as d:
+            os.makedirs(os.path.join(d, "only_in_project"))
+            c = SlashCompleter(get_project_dir=lambda: d)
+            self.assertNotEqual(os.path.realpath(d), os.path.realpath(os.getcwd()))
+            names = [
+                x.text
+                for x in c.get_completions(Document(text="only_in_pro", cursor_position=11), None)
+            ]
+            self.assertEqual(names, ["ject/"])
+
+    def test_completer_trailing_separator_lists_the_directory(self):
+        """``docs/`` lists the directory instead of appending ``/`` again."""
+        from prompt_toolkit.document import Document
+
+        from python_agent_harness.tui import SlashCompleter
+
+        with tempfile.TemporaryDirectory() as d:
+            os.makedirs(os.path.join(d, "docs", "sub"))
+            open(os.path.join(d, "docs", "a.md"), "w").close()
+            c = SlashCompleter(get_project_dir=lambda: d)
+            for text in ("docs/", "./docs/", "@docs/", "/review docs/"):
+                completions = list(
+                    c.get_completions(Document(text=text, cursor_position=len(text)), None)
+                )
+                names = [x.text for x in completions]
+                self.assertIn("a.md", names, text)
+                self.assertIn("sub/", names, text)
+                self.assertNotIn("/", names, f"a second separator was appended for {text!r}")
+
+    @unittest.skipUnless(os.sep == "\\", "backslash is a separator only on Windows")
+    def test_completer_windows_separator(self):
+        """``docs\\`` behaves exactly like ``docs/`` (Windows)."""
+        from prompt_toolkit.document import Document
+
+        from python_agent_harness.tui import SlashCompleter
+
+        with tempfile.TemporaryDirectory() as d:
+            os.makedirs(os.path.join(d, "docs"))
+            open(os.path.join(d, "docs", "a.md"), "w").close()
+            c = SlashCompleter(get_project_dir=lambda: d)
+            names = [
+                x.text for x in c.get_completions(Document(text="docs\\", cursor_position=5), None)
+            ]
+            self.assertIn("a.md", names)
 
     def test_completer_directories(self):
         from prompt_toolkit.document import Document
@@ -209,6 +324,41 @@ class TestTuiInput(unittest.TestCase):
                 return await asyncio.wait_for(task, 5)
 
         self.assertEqual(asyncio.run(run("/ini", "\t")), "/init")
+
+    def test_tab_completes_a_directory_name_end_to_end(self):
+        """Tab completes a bare directory name, and a second Tab drills in."""
+        import asyncio
+
+        from prompt_toolkit.history import FileHistory
+        from prompt_toolkit.input import create_pipe_input
+        from prompt_toolkit.output import DummyOutput
+
+        from python_agent_harness.tui import SlashCompleter, _make_prompt_session
+
+        async def run(proj: str, text: str, keys: str) -> str:
+            with tempfile.TemporaryDirectory() as d, create_pipe_input() as inp:
+                s = _make_prompt_session(
+                    FileHistory(os.path.join(d, "hist")),
+                    SlashCompleter(get_project_dir=lambda: proj),
+                    input=inp,
+                    output=DummyOutput(),
+                )
+                task = asyncio.ensure_future(s.prompt_async("> "))
+                await asyncio.sleep(0.1)
+                inp.send_text(text)
+                await asyncio.sleep(0.2)
+                inp.send_text(keys)
+                await asyncio.sleep(0.3)
+                inp.send_text("\x1b\r")
+                return await asyncio.wait_for(task, 5)
+
+        with tempfile.TemporaryDirectory() as proj:
+            os.makedirs(os.path.join(proj, "docs"))
+            open(os.path.join(proj, "docs", "a.md"), "w").close()
+            self.assertEqual(asyncio.run(run(proj, "docs", "\t")), "docs/")
+            self.assertEqual(asyncio.run(run(proj, "doc", "\t")), "docs/")
+            # first Tab lists, second selects
+            self.assertEqual(asyncio.run(run(proj, "docs/", "\t\t")), "docs/a.md")
 
     def test_tab_burst_input_completes(self):
         """Text and Tab arriving in a single input burst must still

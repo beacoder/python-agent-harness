@@ -11,12 +11,7 @@ _MSYS_DRIVE_RE = re.compile(r"^/([A-Za-z])(?=/|$)")
 
 
 def msys_to_native(path: str) -> str:
-    """``/c/Users/x`` -> ``C:/Users/x`` on Windows; unchanged elsewhere.
-
-    Git Bash prints MSYS paths, which the model feeds back to the file
-    tools.  A real single-letter top-level directory is rare enough that
-    the drive reading wins.
-    """
+    """``/c/Users/x`` -> ``C:/Users/x`` on Windows; unchanged elsewhere."""
     if not _IS_WIN:
         return path
     m = _MSYS_DRIVE_RE.match(path)

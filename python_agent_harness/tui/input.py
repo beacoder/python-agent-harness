@@ -5,6 +5,7 @@ InputMixin that provides prompt reading and question blocking.
 from __future__ import annotations
 
 import os
+import re
 import threading
 from collections.abc import Callable, Iterable
 from contextlib import contextmanager
@@ -19,9 +20,23 @@ from prompt_toolkit.patch_stdout import patch_stdout
 from rich.console import Console
 from rich.text import Text
 
+from ..io.paths import msys_to_native
 from ..session import config
 from ..session.config import PathsArg
 from .render import sanitize_terminal
+
+# "/" everywhere; "\" is a separator only on Windows (a filename char on POSIX)
+_PATH_SEPARATORS = ("/", "\\") if os.sep == "\\" else ("/",)
+
+
+def _ends_with_separator(text: str) -> bool:
+    """True for a directory-shaped token (``docs/``, ``docs\\``, ``~/``)."""
+    return text.endswith(_PATH_SEPARATORS)
+
+
+def _last_token(text: str) -> str:
+    """Whitespace-delimited token at the cursor (newlines count)."""
+    return re.split(r"[ \t\n]", text)[-1] if text else ""
 
 
 def _option_label(opt: Any) -> str:
@@ -189,19 +204,12 @@ def _make_prompt_session(
 class SlashCompleter(Completer):
     """Tab-completion for the input line.
 
-    - A first token starting with ``/`` completes against the known
-      slash commands (builtins + custom commands from the bundled
-      prompts/commands/ directory and the configured one,
-      ``paths.command_paths``); if no command matches, it is treated as
-      an absolute path.
-    - After a slash command's space, Tab completes paths relative to
-      the session's project dir (absolute and ``~`` paths work too).
-    - Any other ``~``-prefixed or ``/``-containing token (e.g.
-      ``~/wor``, ``docs/``) completes as a path: ``~`` against $HOME,
-      otherwise relative to the project dir. Plain words without ``/``
-      are left alone.
-    - Directories get a trailing ``/`` so repeated Tab drills deeper;
-      ``~`` alone completes to ``~/``.
+    - ``/cmd`` completes against the slash commands; a non-matching or
+      absolute-looking ``/`` token completes as a path.
+    - Any other non-empty token completes as a path (``docs``, ``~/wor``,
+      ``docs/``, ``docs\\``), relative to the project dir, not the cwd.
+    - Directories get a trailing ``/``; a bare directory name completes to
+      ``dir/`` (bash-style).  An empty token completes nothing.
     """
 
     def __init__(
@@ -216,27 +224,19 @@ class SlashCompleter(Completer):
         return sorted(set(SLASH_COMMANDS + _custom_slash_commands(self.get_commands_dirs())))
 
     def _complete_paths(self, arg: str) -> Iterable[Completion]:
-        expanded = os.path.expanduser(arg)
-        if not arg:
-            directory, prefix = self.get_project_dir() or os.getcwd(), ""
-        elif expanded.endswith(os.sep):
-            base = (
-                expanded
-                if os.path.isabs(expanded)
-                else os.path.join(self.get_project_dir() or os.getcwd(), expanded)
-            )
-            directory, prefix = base, ""
-        elif os.path.isdir(expanded):
-            # "~" or an existing dir without a trailing slash: complete
-            # the trailing slash itself (bash-style), not its siblings.
-            yield Completion(text="/", start_position=0, display=arg + "/")
-            return
+        project = self.get_project_dir() or os.getcwd()
+        # Git Bash spelling "/d/x" -> "D:/x" on Windows (as the tools do)
+        expanded = msys_to_native(os.path.expanduser(arg))
+        if not expanded:
+            directory, prefix = project, ""
+        elif _ends_with_separator(expanded):
+            directory, prefix = self._absolute(expanded, project), ""
         else:
-            base = (
-                expanded
-                if os.path.isabs(expanded)
-                else os.path.join(self.get_project_dir() or os.getcwd(), expanded)
-            )
+            base = self._absolute(expanded, project)
+            if os.path.isdir(base):
+                # bare dir name (or "~"): complete the separator itself
+                yield Completion(text="/", start_position=0, display=arg + "/")
+                return
             directory, prefix = os.path.dirname(base), os.path.basename(base)
         try:
             entries = sorted(os.listdir(directory or "."))
@@ -251,31 +251,37 @@ class SlashCompleter(Completer):
                 display = name + "/"
             else:
                 display = name
-            # start_position=0 appends at the cursor; the typed prefix is
-            # already in the buffer, so only the remaining suffix is inserted.
+            # start_position=0: only the missing suffix is appended
             yield Completion(text=suffix, start_position=0, display=display)
+
+    @staticmethod
+    def _absolute(path: str, project: str) -> str:
+        """PATH against PROJECT unless it is already absolute."""
+        return path if os.path.isabs(path) else os.path.join(project, path)
 
     def get_completions(self, document: Any, complete_event: Any):
         text = document.text_before_cursor
         if text.startswith("/"):
-            if " " not in text:
+            # a slash command only exists on the first line
+            first_line = text.split("\n", 1)[0]
+            if " " not in first_line:
                 cmds = [c for c in self._slash_commands() if c.startswith(text)]
                 for cmd in cmds:
                     yield Completion(cmd, start_position=-len(text))
                 if cmds:
                     return
-                yield from self._complete_paths(text)
+                # not a command: complete it as a path below
+            elif "\n" not in text:
+                arg = text.split(" ", 1)[1]
+                if arg.startswith("@"):
+                    yield from self._complete_paths(arg[1:])
+                else:
+                    yield from self._complete_paths(arg)
                 return
-            arg = text.split(" ", 1)[1]
-            if arg.startswith("@"):
-                yield from self._complete_paths(arg[1:])
-            else:
-                yield from self._complete_paths(arg)
-            return
-        token = text.rsplit(" ", 1)[-1] if " " in text else text
+        token = _last_token(text)
         if token.startswith("@"):
             yield from self._complete_paths(token[1:])
-        elif token.startswith("~") or "/" in token:
+        elif token:
             yield from self._complete_paths(token)
 
 
