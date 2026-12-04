@@ -35,8 +35,8 @@ def _pending_bytes(fd: int) -> int:
         from ctypes import wintypes
 
         available = wintypes.DWORD()
-        handle = msvcrt.get_osfhandle(fd)
-        ok = ctypes.windll.kernel32.PeekNamedPipe(
+        handle = msvcrt.get_osfhandle(fd)  # pyright: ignore[reportAttributeAccessIssue]
+        ok = ctypes.windll.kernel32.PeekNamedPipe(  # pyright: ignore[reportAttributeAccessIssue]
             handle, None, 0, None, ctypes.byref(available), None
         )
         return available.value if ok else -1
