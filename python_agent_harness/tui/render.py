@@ -14,6 +14,12 @@ from typing import TYPE_CHECKING, Any
 
 from rich import box
 from rich.cells import cell_len
+
+try:  # rich has shipped ``_wrap.divide_line`` unchanged since 12.x
+    from rich._wrap import divide_line
+except ImportError:  # pragma: no cover - older/newer rich layout
+    divide_line = None  # type: ignore[assignment]
+
 from rich.console import Console, Group
 from rich.markdown import Markdown
 from rich.markup import escape
@@ -157,6 +163,53 @@ def _truncate_cells(text: str, cells: int) -> str:
         kept.append(ch)
         used += width
     return "".join(kept) + "…"
+
+
+def _expand_tabs_cells(line: str, tab_size: int = 8) -> str:
+    """Expand tabs in LINE the way rich does: to the next CELL multiple.
+
+    ``str.expandtabs`` counts characters, so a tab behind a CJK character
+    (one character, two cells) advances to the wrong column.  rich's
+    ``Text.expand_tabs`` measures cells, so measuring must too: a
+    tab-separated row was billed as one line while drawing as three.
+    """
+    if "\t" not in line:
+        return line
+    out: list[str] = []
+    cell_pos = 0
+    chunks = line.split("\t")
+    last = len(chunks) - 1
+    for index, chunk in enumerate(chunks):
+        out.append(chunk)
+        cell_pos += cell_len(chunk)
+        if index == last:
+            break
+        out.append(" ")  # the tab itself occupies one cell
+        cell_pos += 1
+        remainder = cell_pos % tab_size
+        if remainder:
+            pad = tab_size - remainder
+            out.append(" " * pad)
+            cell_pos += pad
+    return "".join(out)
+
+
+def _wrapped_rows(line: str, width: int) -> int:
+    """Rows rich will draw for one LINE at WIDTH.
+
+    ``divide_line`` is rich's own wrapping primitive, so word wrapping
+    (a break at a space costs a line even when the cells would fit) and
+    folded long words are counted exactly.  A row that is billed short
+    overflows the frame and rich's ``Live`` crops it from the BOTTOM --
+    exactly the newest rows the budget exists to protect.
+    """
+    line = _expand_tabs_cells(line)
+    if divide_line is not None:
+        try:
+            return len(divide_line(line, width, fold=True)) + 1
+        except Exception:  # pragma: no cover - defensive
+            pass
+    return max(1, math.ceil(cell_len(line) / width))
 
 
 def _tool_result_preview(content: str) -> str:
@@ -968,18 +1021,7 @@ class RenderMixin:
         width = max(1, width)
 
         def _wrapped(text: str) -> int:
-            total = 0
-            for line in text.split("\n"):
-                if not line:
-                    total += 1
-                    continue
-                # Use cell_len for accurate wrapping estimate, especially for
-                # double-width characters (CJK). Add small buffer to ensure we
-                # never under-count (which would cause frame overflow from bottom).
-                est = max(1, math.ceil(cell_len(line) / width))
-                # Add 1 extra line for edge cases where Rich wraps more conservatively
-                total += est + 1
-            return total
+            return sum(1 if not line else _wrapped_rows(line, width) for line in text.split("\n"))
 
         if isinstance(row, Text):
             return _wrapped(row.plain)
@@ -993,10 +1035,39 @@ class RenderMixin:
         if isinstance(row, Group):
             return sum(RenderMixin._est_lines(child, width) for child in row.renderables)
         if isinstance(row, Table):
-            # one line per table row: the Todos panel truncates its
+            # One line per table row: the Todos panel truncates its
             # content, so a row never wraps and must not be billed as a
-            # single line for the whole table
-            return max(1, len(row.rows))
+            # single line for the whole table.  A *bordered* table also
+            # draws a frame (top/bottom edge, header and its separator)
+            # and wraps each cell to its column, so billing it as one
+            # line per row under-counted a 2-row table as 2 against the
+            # 6 lines it drew -- the same "free space" bug that lets the
+            # frame outgrow the terminal.
+            rows = max(1, len(row.rows))
+            pad = row.padding[0] if row.padding else 0
+            framed = row.box is not None or bool(row.show_edge)
+            if not framed:
+                # grid table: no frame, no wrapping (content is truncated
+                # by the caller), so the row count is exact
+                return rows * (1 + 2 * pad)
+            lines = 2  # top and bottom edge
+            if row.show_header and row.columns:
+                lines += 2  # header row and its separator
+            columns = row.columns or []
+            # a column is at least width // ncols wide, so a cell needs at
+            # most this many lines even when rich wraps it
+            narrowest = max(1, width // max(1, len(columns)))
+            for index in range(rows):
+                tallest = 1
+                for column in columns:
+                    cells = getattr(column, "_cells", ())
+                    if index >= len(cells):
+                        continue
+                    cell = cells[index]
+                    text = cell.plain if isinstance(cell, Text) else str(cell or "")
+                    tallest = max(tallest, _wrapped_rows(text, narrowest))
+                lines += tallest + 2 * pad
+            return lines
         return 1
 
     def _render_frame(self) -> Group:

@@ -37,6 +37,18 @@ def _tool_call_message(tool_id="1", name="Bash", command="ls -la"):
     )
 
 
+def _bordered_table():
+    """A table with rich's default frame: edges, header and separator."""
+    from rich.table import Table
+
+    table = Table()
+    table.add_column("key")
+    table.add_column("value")
+    table.add_row("one", "v" * 60)
+    table.add_row("two", "w" * 60)
+    return table
+
+
 class TestMouseParsing(unittest.TestCase):
     def test_parse_sgr_press_and_release(self):
         data = b"\x1b[<0;12;7M\x1b[<0;12;7m"
@@ -761,6 +773,13 @@ class TestClickExpandsToolCall(unittest.TestCase):
             Text("word " * 40),
             Text("短い日本語のテキスト" * 6),
             Text("a\n\nb"),
+            # rich expands a tab to the next 8-cell boundary, so a
+            # tab-separated row draws taller than its character count says
+            Text("日本\t" * 30),
+            Text("a\tb\t" * 20),
+            # a bordered table draws edges/header/separator around its
+            # rows and wraps each cell to its column
+            _bordered_table(),
             render_diff("--- a/f\n+++ b/f\n@@ -1 +1 @@\n-old\n+new\n"),
         ]
         for row in rows:
@@ -768,6 +787,21 @@ class TestClickExpandsToolCall(unittest.TestCase):
             est = tui._est_lines(row, 40)
             # Estimate must be >= real (never under-count)
             self.assertGreaterEqual(est, real, f"Estimate {est} < real {real}")
+
+    def test_est_lines_is_exact_for_the_todos_grid(self):
+        """The pinned Todos panel is a grid: one line per todo is exact.
+
+        ``_visible_row_cap`` reserves exactly ``1 title + 1 row per todo``,
+        so billing the grid any higher would leave a gap of unused rows
+        under the conversation.
+        """
+        from rich.table import Table
+
+        tui, _buf = make_tui()
+        grid = Table.grid(padding=(0, 1))
+        for index in range(3):
+            grid.add_row("⬜", Text(f"task {index}"))
+        self.assertEqual(tui._est_lines(grid, 40), 3)
 
 
 class TestFramePositionOnScreen(unittest.TestCase):
