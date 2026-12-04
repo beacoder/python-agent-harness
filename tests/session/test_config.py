@@ -1068,7 +1068,9 @@ class TestDefaultConfigLocation(unittest.TestCase):
         env = {"APPDATA": r"D:\roaming", "LOCALAPPDATA": r"D:\local"}
         with _platform("win32", env, r"D:\home") as cfg:
             self.assertEqual(cfg.CONFIG_DIR, Path(r"D:\roaming") / "python-agent-harness")
-            self.assertEqual(cfg.CONFIG_FILE, Path(r"D:\roaming\python-agent-harness\config.json"))
+            self.assertEqual(
+                cfg.CONFIG_FILE, Path(r"D:\roaming") / "python-agent-harness" / "config.json"
+            )
 
     def test_windows_sessions_use_localappdata(self):
         env = {"APPDATA": r"D:\roaming", "LOCALAPPDATA": r"D:\local"}
