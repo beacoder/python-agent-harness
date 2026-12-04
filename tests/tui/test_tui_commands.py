@@ -2003,10 +2003,22 @@ class TestModelHealthProbe(unittest.TestCase):
         The probe-specific ``abort_probe`` is used (not ``abort``): it skips
         the pool rebuild that would cost a CA-bundle load per profile."""
         import threading
-        import time
+
+        from python_agent_harness.tui.commands import _ProbeResults
 
         tui, _ = self._tui()
         release = threading.Event()
+        tracked = threading.Event()
+        track_count = {"n": 0}
+        track_lock = threading.Lock()
+        real_track = _ProbeResults.track
+
+        def counting_track(probe_results, client):
+            real_track(probe_results, client)
+            with track_lock:
+                track_count["n"] += 1
+                if track_count["n"] >= 4:
+                    tracked.set()
 
         def hang(client_self, timeout=15.0):
             release.wait(5)
@@ -2015,7 +2027,10 @@ class TestModelHealthProbe(unittest.TestCase):
         def run_and_cancel(worker, **kwargs):
             t = threading.Thread(target=worker, daemon=True)
             t.start()
-            time.sleep(0.3)  # every probe has created (and tracked) its client
+            # client construction (CA-bundle load) can take over a second
+            # on Windows, so wait until every probe has tracked its client
+            # instead of racing a fixed sleep
+            tracked.wait(15)
             return True  # as if _run_with_status caught KeyboardInterrupt
 
         with (
@@ -2023,6 +2038,7 @@ class TestModelHealthProbe(unittest.TestCase):
                 "python_agent_harness.tui.commands.config.load_models_config",
                 return_value=dict(tui.session.model_profiles),
             ),
+            mock.patch.object(_ProbeResults, "track", counting_track),
             mock.patch("python_agent_harness.llm.client.Client.check_health", hang),
             mock.patch("python_agent_harness.llm.client.Client.abort") as abort,
             mock.patch("python_agent_harness.llm.client.Client.abort_probe") as abort_probe,

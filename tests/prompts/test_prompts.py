@@ -29,6 +29,7 @@ from python_agent_harness.prompts import (
     user_prompt_texts,
 )
 from python_agent_harness.session import config
+from tests.support import symlink_or_skip
 
 
 class TestStripFrontmatter(unittest.TestCase):
@@ -258,7 +259,7 @@ class TestIndexSkills(unittest.TestCase):
             sub.mkdir()
             skill = sub / "SKILL.md"
             skill.write_text("---\nname: linked-skill\n---\nbody", encoding="utf-8")
-            os.symlink(sub, Path(d) / "linked")
+            symlink_or_skip(self, str(sub), str(Path(d) / "linked"))
             self.assertEqual(index_skills(d)["linked-skill"][0], os.path.realpath(skill))
 
 

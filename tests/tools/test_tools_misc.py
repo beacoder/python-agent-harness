@@ -616,7 +616,8 @@ class TestBashEnvScrubbing(unittest.TestCase):
             os.makedirs(os.path.join(home, ".aws"))
             with open(os.path.join(home, ".aws", "credentials"), "w") as f:
                 f.write("")
-            with mock.patch.dict(os.environ, {"HOME": home}):
+            # Windows' expanduser() reads USERPROFILE, POSIX reads HOME
+            with mock.patch.dict(os.environ, {"HOME": home, "USERPROFILE": home}):
                 env = scrubbed_env(
                     {
                         "AWS_SHARED_CREDENTIALS_FILE": "~/.aws/credentials",

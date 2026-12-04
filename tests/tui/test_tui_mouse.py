@@ -782,9 +782,13 @@ class TestClickExpandsToolCall(unittest.TestCase):
             _bordered_table(),
             render_diff("--- a/f\n+++ b/f\n@@ -1 +1 @@\n-old\n+new\n"),
         ]
+        # render_lines wraps at the console's effective width (on Windows,
+        # legacy_windows makes that one column narrower than the requested
+        # width), so the estimate must be measured against the same width
+        width = tui.console.width
         for row in rows:
             real = len(tui.console.render_lines(row, tui.console.options, pad=False))
-            est = tui._est_lines(row, 40)
+            est = tui._est_lines(row, width)
             # Estimate must be >= real (never under-count)
             self.assertGreaterEqual(est, real, f"Estimate {est} < real {real}")
 

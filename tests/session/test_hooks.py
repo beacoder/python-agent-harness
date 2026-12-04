@@ -169,7 +169,12 @@ class TestBeforeTool(HookTestCase):
 
     def test_payload_env_and_cwd(self):
         seen, envf = self.path("seen.json"), self.path("env.txt")
-        cmd = f'cat > "{seen}"; echo "$PAH_HOOK_EVENT $PAH_PROJECT_DIR $(pwd)" > "{envf}"'
+        # `pwd -W` prints a native Windows path in Git Bash; POSIX shells
+        # reject -W, so fall back to plain pwd (same value there)
+        cmd = (
+            f'cat > "{seen}"; '
+            f'echo "$PAH_HOOK_EVENT $PAH_PROJECT_DIR $(pwd -W 2>/dev/null || pwd)" > "{envf}"'
+        )
         self.before(self.one("tool.before", cmd), args={"command": "ls"}, is_subagent=True)
         self.assertEqual(
             json.loads(seen.read_text(encoding="utf-8")),

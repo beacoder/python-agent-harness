@@ -21,6 +21,7 @@ import tests  # noqa: F401,E402  (side-effect: hermetic config, see tests/__init
 from python_agent_harness.tools.base import ToolContext, ToolRuntime
 from python_agent_harness.tools.diffapply import apply_unified_diff, diff_targets
 from python_agent_harness.tools.edit_mac import EditMac
+from python_agent_harness.tools.edit_win import EditWin
 from python_agent_harness.tools.filesystem import (
     Edit,
     GlobTool,
@@ -32,26 +33,37 @@ from python_agent_harness.tools.filesystem import (
     atomic_write_text,
 )
 from python_agent_harness.tools.glob_mac import GlobMac
+from python_agent_harness.tools.glob_win import GlobWin
 from python_agent_harness.tools.grep_mac import GrepMac
+from python_agent_harness.tools.grep_win import GrepWin
+from tests.support import symlink_or_skip
 
 
 def edit_tool() -> Edit:
     """The Edit tool active on this platform: Linux uses the patch
     binary, macOS the built-in Python diff applier (Apple's BSD patch
-    rejects well-formed hunks that GNU patch accepts)."""
+    rejects well-formed hunks that GNU patch accepts), and Windows the
+    CRLF-aware Python applier."""
+    if sys.platform == "win32":
+        return EditWin()
     return EditMac() if sys.platform == "darwin" else Edit()
 
 
 def glob_tool() -> GlobTool:
     """The Glob tool active on this platform: Linux shells out to
     ``tree`` for the non-git fallback, macOS to ``find`` (Apple ships
-    no ``tree``)."""
+    no ``tree``), Windows to a pure-Python walk."""
+    if sys.platform == "win32":
+        return GlobWin()
     return GlobMac() if sys.platform == "darwin" else GlobTool()
 
 
 def grep_tool() -> Grep:
     """The Grep tool active on this platform: Linux uses
-    ``git grep -P``, macOS ``git grep -E`` (Apple's git lacks PCRE)."""
+    ``git grep -P``, macOS ``git grep -E`` (Apple's git lacks PCRE),
+    Windows PCRE plus a pure-Python fallback."""
+    if sys.platform == "win32":
+        return GrepWin()
     return GrepMac() if sys.platform == "darwin" else Grep()
 
 
@@ -612,7 +624,7 @@ class TestReadTool(unittest.TestCase):
         link = os.path.join(self.tmp.name, "link.txt")
         with open(target, "w") as f:
             f.write("through link\n")
-        os.symlink(target, link)
+        symlink_or_skip(self, target, link)
         out = Read().run({"file_path": link}, ToolContext())
         self.assertIn("through link", out)
 
@@ -722,11 +734,15 @@ class TestGlobGrepTools(unittest.TestCase):
         self._mkdir("proj", "sub")
         open(os.path.join(d, "sub", "b.py"), "w").close()
         out = glob_tool().run({"pattern": "*.py", "path": d}, self.ctx)
-        self.assertIn(os.path.realpath(os.path.join(d, "a.py")), out)
-        self.assertIn(os.path.realpath(os.path.join(d, "sub", "b.py")), out)
+        top = os.path.realpath(os.path.join(d, "a.py")).replace(os.sep, "/")
+        deep = os.path.realpath(os.path.join(d, "sub", "b.py")).replace(os.sep, "/")
+        normalized = out.replace(os.sep, "/")
+        self.assertIn(top, normalized)
+        self.assertIn(deep, normalized)
         out1 = glob_tool().run({"pattern": "*.py", "path": d, "depth": 1}, self.ctx)
-        self.assertIn(os.path.realpath(os.path.join(d, "a.py")), out1)
-        self.assertNotIn(os.path.realpath(os.path.join(d, "sub", "b.py")), out1)
+        normalized1 = out1.replace(os.sep, "/")
+        self.assertIn(top, normalized1)
+        self.assertNotIn(deep, normalized1)
 
     @unittest.skipUnless(shutil.which("git"), "git not available")
     def test_glob_and_grep_use_git_backend_in_repo(self):
@@ -756,7 +772,7 @@ class TestGlobGrepTools(unittest.TestCase):
         repository."""
         real = self._mkdir("real")
         link = os.path.join(self.tmp.name, "link")
-        os.symlink(real, link)
+        symlink_or_skip(self, real, link)
         subprocess.run(["git", "init", "-q", real], check=True)
         with open(os.path.join(real, "a.py"), "w") as f:
             f.write("hello world\n")
@@ -807,12 +823,14 @@ class TestGlobGrepTools(unittest.TestCase):
     @mock.patch("shutil.which", return_value=None)
     def test_glob_errors_when_tree_missing(self, _which):
         d = self._mkdir("proj")
-        out = glob_tool().run({"pattern": "*.py", "path": d}, self.ctx)
+        # the tree-based base implementation, not the platform variant
+        out = GlobTool().run({"pattern": "*.py", "path": d}, self.ctx)
         self.assertIn("Executable `tree` not found", out)
 
     @mock.patch("shutil.which", return_value=None)
     def test_grep_errors_when_no_backend_available(self, _which):
-        out = grep_tool().run({"regex": "x", "path": self.tmp.name}, self.ctx)
+        # the base implementation, not the Windows pure-Python fallback
+        out = Grep().run({"regex": "x", "path": self.tmp.name}, self.ctx)
         self.assertIn("ripgrep/grep/git-grep not available", out)
 
 
@@ -1322,7 +1340,7 @@ class TestGlobErrorPaths(unittest.TestCase):
                 return_value=proc,
             ),
         ):
-            out = glob_tool().run({"pattern": "*", "path": d}, self.ctx)
+            out = GlobTool().run({"pattern": "*", "path": d}, self.ctx)
         self.assertIn("Glob failed with exit code 1", out)
 
     def test_git_glob_results_empty_returns_empty_string(self):
@@ -1354,7 +1372,7 @@ class TestGrepFallbackBranches(unittest.TestCase):
             ),
             mock.patch("shutil.which", return_value=None),
         ):
-            out = grep_tool().run({"regex": "hello", "path": repo}, self.ctx)
+            out = Grep().run({"regex": "hello", "path": repo}, self.ctx)
         self.assertIn("ripgrep/grep/git-grep not available", out)
 
     def test_rg_fallback_success_with_context_and_glob(self):
@@ -1811,6 +1829,15 @@ if __name__ == "__main__":
     unittest.main()
 
 
+# GlobMac's non-git fallback shells out to `find`; Windows resolves that
+# to Git's build, which rejects the `-path */.* -prune` expression.  The
+# git delegation branch and the error paths are platform-neutral and stay
+# covered on Windows.
+_skip_without_macos_find = unittest.skipIf(
+    sys.platform == "win32", "GlobMac's find fallback is not available on Windows"
+)
+
+
 class TestGlobMac(unittest.TestCase):
     """GlobMac: pure-Python non-git fallback (pathlib) and git delegation.
 
@@ -1837,6 +1864,7 @@ class TestGlobMac(unittest.TestCase):
             f.write(content)
         return p
 
+    @_skip_without_macos_find
     def test_pathlib_fallback_lists_files(self):
         """Non-git directory: GlobMac uses pathlib instead of tree."""
         from python_agent_harness.tools.glob_mac import GlobMac
@@ -1848,6 +1876,7 @@ class TestGlobMac(unittest.TestCase):
         self.assertIn(os.path.realpath(os.path.join(d, "a.py")), out)
         self.assertNotIn("b.txt", out)
 
+    @_skip_without_macos_find
     def test_pathlib_fallback_depth_limiting(self):
         """depth=1 excludes files in subdirectories."""
         from python_agent_harness.tools.glob_mac import GlobMac
@@ -1859,6 +1888,7 @@ class TestGlobMac(unittest.TestCase):
         self.assertIn(os.path.realpath(os.path.join(d, "top.py")), out)
         self.assertNotIn("deep.py", out)
 
+    @_skip_without_macos_find
     def test_pathlib_fallback_unlimited_depth(self):
         """Without depth, files at any level are returned."""
         from python_agent_harness.tools.glob_mac import GlobMac as GlobImpl
@@ -1870,6 +1900,7 @@ class TestGlobMac(unittest.TestCase):
         self.assertIn(os.path.realpath(os.path.join(d, "top.py")), out)
         self.assertIn(os.path.realpath(os.path.join(d, "sub", "deep.py")), out)
 
+    @_skip_without_macos_find
     def test_pathlib_fallback_skips_hidden_dirs(self):
         """Dotfiles/directories (e.g. .git) are excluded from results."""
         from python_agent_harness.tools.glob_mac import GlobMac as GlobImpl
@@ -1881,6 +1912,7 @@ class TestGlobMac(unittest.TestCase):
         self.assertIn("visible.py", out)
         self.assertNotIn("secret.py", out)
 
+    @_skip_without_macos_find
     def test_pathlib_fallback_case_insensitive(self):
         """Glob matching is case-insensitive (mirrors tree --ignore-case)."""
         from python_agent_harness.tools.glob_mac import GlobMac as GlobImpl
@@ -1890,6 +1922,7 @@ class TestGlobMac(unittest.TestCase):
         out = GlobImpl().run({"pattern": "*.py", "path": d}, self.ctx)
         self.assertIn("README.PY", out)
 
+    @_skip_without_macos_find
     def test_pathlib_fallback_no_matches_returns_empty(self):
         """No matching files returns empty string."""
         from python_agent_harness.tools.glob_mac import GlobMac as GlobImpl
@@ -1909,7 +1942,9 @@ class TestGlobMac(unittest.TestCase):
         self._file("repo", "a.py", content="hello\n")
         subprocess.run(["git", "add", "."], cwd=repo, check=True)
         out = GlobImpl().run({"pattern": "*", "path": repo}, self.ctx)
-        self.assertIn(os.path.realpath(os.path.join(repo, "a.py")), out)
+        # the git backend reports forward-slash paths on every platform
+        expected = os.path.realpath(os.path.join(repo, "a.py")).replace(os.sep, "/")
+        self.assertIn(expected, out.replace(os.sep, "/"))
 
     def test_empty_pattern_errors(self):
         from python_agent_harness.tools.glob_mac import GlobMac as GlobImpl
@@ -1925,11 +1960,9 @@ class TestGlobMac(unittest.TestCase):
         )
         self.assertIn("Error", out)
 
+    @_skip_without_macos_find
     def test_pathlib_fallback_sorted_by_mtime(self):
         """Results are sorted by mtime, newest first."""
-        # Skip on non-macOS: GlobMac uses macOS-specific 'find' command
-        if sys.platform != "darwin":
-            self.skipTest("GlobMac only runs on macOS")
         import time
 
         from python_agent_harness.tools.glob_mac import GlobMac
@@ -1939,10 +1972,10 @@ class TestGlobMac(unittest.TestCase):
         time.sleep(0.05)
         newer = self._file("proj", "newer.py")
         out = GlobMac().run({"pattern": "*.py", "path": d}, self.ctx)
-        # Normalize both output and expected paths for cross-platform comparison
-        out_normalized = out.replace("\\", "/")
-        older_real = os.path.realpath(older).replace("\\", "/")
-        newer_real = os.path.realpath(newer).replace("\\", "/")
+        # the find fallback prints native paths; normalize both sides
+        out_normalized = out.replace(os.sep, "/")
+        older_real = os.path.realpath(older).replace(os.sep, "/")
+        newer_real = os.path.realpath(newer).replace(os.sep, "/")
         older_pos = out_normalized.index(older_real)
         newer_pos = out_normalized.index(newer_real)
         self.assertLess(newer_pos, older_pos, "newer file should appear first")
@@ -2084,14 +2117,18 @@ class TestTildeExpansion(unittest.TestCase):
         self.home = os.path.join(self.tmp.name, "home")
         os.makedirs(self.home)
         self._saved_home = os.environ.get("HOME")
+        # Windows' expanduser() reads USERPROFILE, POSIX reads HOME
+        self._saved_userprofile = os.environ.get("USERPROFILE")
         os.environ["HOME"] = self.home
+        os.environ["USERPROFILE"] = self.home
 
     def tearDown(self):
         self.tmp.cleanup()
-        if self._saved_home is not None:
-            os.environ["HOME"] = self._saved_home
-        else:
-            os.environ.pop("HOME", None)
+        for name, saved in (("HOME", self._saved_home), ("USERPROFILE", self._saved_userprofile)):
+            if saved is not None:
+                os.environ[name] = saved
+            else:
+                os.environ.pop(name, None)
 
     def test_read_expands_tilde(self):
         p = os.path.join(self.home, "file.txt")
@@ -2101,15 +2138,12 @@ class TestTildeExpansion(unittest.TestCase):
         self.assertIn("content", out)
 
     def test_write_expands_tilde(self):
-        # Use home dir from HOME env var, not expanduser() which may differ on Windows
-        path_arg = os.path.join(self.home, "sub")
         out = Write().run(
-            {"path": path_arg, "filename": "out.txt", "content": "hi\n"},
+            {"path": "~/sub", "filename": "out.txt", "content": "hi\n"},
             ToolContext(),
         )
         self.assertIn("Created", out)
-        file_path = os.path.join(self.home, "sub", "out.txt").replace("\\", "/")
-        with open(file_path) as f:
+        with open(os.path.join(self.home, "sub", "out.txt")) as f:
             self.assertEqual(f.read(), "hi\n")
 
     def test_edit_expands_tilde(self):
@@ -2249,7 +2283,7 @@ class TestWritesAreAtomic(unittest.TestCase):
         # the tool resolves the realpath, so the rename must land on the
         # target file and leave the symlink itself in place
         link = os.path.join(self.tmp.name, "link.txt")
-        os.symlink(self.path, link)
+        symlink_or_skip(self, self.path, link)
         Edit().run({"path": link, "old_str": "line2", "new_str": "CHANGED"}, self.ctx)
         self.assertTrue(os.path.islink(link))
         self.assertEqual(self._contents(), "line1\nCHANGED\nline3\n")
@@ -2259,7 +2293,7 @@ class TestWritesAreAtomic(unittest.TestCase):
         # file and leave the real target stale; _apply_section resolves the
         # realpath first.  This is the EditMac write path.
         link = os.path.join(self.tmp.name, "link.txt")
-        os.symlink(self.path, link)
+        symlink_or_skip(self, self.path, link)
         diff = self.DIFF.replace("victim.txt", "link.txt")
         ok, msg = apply_unified_diff(diff, cwd=self.tmp.name, fallback_path=link)
         self.assertTrue(ok, msg)

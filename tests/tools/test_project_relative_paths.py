@@ -26,7 +26,16 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))  # repo root
 from python_agent_harness.session.session import Session
 from python_agent_harness.tools import Edit, GlobTool, Grep, Read, Write
 from python_agent_harness.tools.base import ToolContext, resolve_path
+from python_agent_harness.tools.glob_mac import GlobMac
+from python_agent_harness.tools.glob_win import GlobWin
 from tests.support import session_sandbox  # noqa: F401,E402  (side-effect: redirect SESSION_DIR)
+
+
+def glob_tool() -> GlobTool:
+    """The Glob implementation active on this platform."""
+    if sys.platform == "win32":
+        return GlobWin()
+    return GlobMac() if sys.platform == "darwin" else GlobTool()
 
 
 class _ProjectSession:
@@ -62,9 +71,16 @@ class TestProjectRelativePaths(unittest.TestCase):
             return f.read()
 
     def test_resolve_path(self) -> None:
-        self.assertEqual(resolve_path("a/b", "/x"), "/x/a/b")
-        self.assertEqual(resolve_path("/abs/p", "/x"), "/abs/p")
-        self.assertEqual(resolve_path("~", "/x"), os.path.realpath(os.path.expanduser("~")))
+        self.assertEqual(
+            resolve_path("a/b", self.project),
+            os.path.realpath(os.path.join(self.project, "a", "b")),
+        )
+        absolute = os.path.join(self.project, "abs", "p")
+        self.assertEqual(resolve_path(absolute, self.project), os.path.realpath(absolute))
+        self.assertEqual(
+            resolve_path("~", self.project),
+            os.path.realpath(os.path.expanduser("~")),
+        )
 
     def test_read(self) -> None:
         self.assertEqual(Read().run({"file_path": "f.txt"}, self.ctx), "project\n")
@@ -97,17 +113,20 @@ class TestProjectRelativePaths(unittest.TestCase):
 
             with self.subTest(backend=backend), mock.patch("shutil.which", side_effect=which):
                 out = Grep().run({"regex": "project|elsewhere", "path": "."}, self.ctx)
-                self.assertIn(os.path.join(self.project, "f.txt"), out)
-                self.assertNotIn(self.elsewhere, out)
-                self.assertNotIn("elsewhere", out.replace(self.project, ""))
+                normalized_out = out.replace(os.sep, "/")
+                self.assertIn(
+                    os.path.join(self.project, "f.txt").replace(os.sep, "/"), normalized_out
+                )
+                self.assertNotIn(self.elsewhere.replace(os.sep, "/"), normalized_out)
+                self.assertNotIn("elsewhere", normalized_out.replace(self.project, ""))
 
     def test_glob_explicit_relative_path(self) -> None:
         if not shutil.which("tree"):
             self.skipTest("`tree` not installed (non-git fallback)")
         os.makedirs(os.path.join(self.project, "only_in_project"))
-        out = GlobTool().run({"pattern": "*", "path": "only_in_project/.."}, self.ctx)
+        out = glob_tool().run({"pattern": "*", "path": "only_in_project/.."}, self.ctx)
         self.assertNotIn("not readable", out)
-        self.assertIn(self.project, out)
+        self.assertIn(self.project.replace(os.sep, "/"), out.replace(os.sep, "/"))
 
     def test_plan_mode_guard_resolves_like_the_tools(self) -> None:
         stub = mock.Mock(project_dir=self.project)

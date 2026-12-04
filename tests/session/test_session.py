@@ -21,6 +21,7 @@ from python_agent_harness.session.session import (
 from tests.support import (
     plan_cleanup,  # noqa: F401,E402  (side-effect: auto-remove /tmp plan dirs)
     session_sandbox,  # noqa: F401,E402  (side-effect: redirect SESSION_DIR)
+    symlink_or_skip,
 )
 from tests.support.agent_test_utils import FakeClient, RecordingSession
 
@@ -58,7 +59,8 @@ class TestFindDirs(unittest.TestCase):
         agent/command dirs, not only values read from the config file."""
         with tempfile.TemporaryDirectory(prefix="pah-home-") as home:
             os.makedirs(os.path.join(home, "sk"))
-            with mock.patch.dict(os.environ, {"HOME": home}):
+            # Windows' expanduser() reads USERPROFILE, POSIX reads HOME
+            with mock.patch.dict(os.environ, {"HOME": home, "USERPROFILE": home}):
                 expected = [os.path.join(os.path.realpath(home), "sk")]
                 got = [os.path.realpath(d) for d in find_skill_dirs("/proj", "~/sk")]
                 self.assertEqual(got, expected)
@@ -227,13 +229,10 @@ class TestPlanModeGuard(unittest.TestCase):
 
     def test_tool_path_resolution(self):
         session = RecordingSession()
-        result1 = session._tool_path("Edit", {"path": "/a/b.py"})
-        self.assertIsNotNone(result1)
-        # just check it's a valid path containing "a" and "b.py"
-        self.assertIn("a", result1)
-        self.assertIn("b.py", result1)
+        result1 = session._tool_path("Edit", {"path": __file__})
+        self.assertEqual(result1, os.path.realpath(__file__))
 
-        self.assertIsNone(session._tool_path("Read", {"path": "/x"}))
+        self.assertIsNone(session._tool_path("Read", {"path": __file__}))
 
 
 class TestRecordDiffSanitized(unittest.TestCase):
@@ -343,7 +342,7 @@ class TestFindSkill(unittest.TestCase):
             os.makedirs(sub)
             with open(os.path.join(sub, "SKILL.md"), "w") as f:
                 f.write("---\nname: linked-skill\n---\n# Linked")
-            os.symlink(sub, os.path.join(d, "linked"))
+            symlink_or_skip(self, sub, os.path.join(d, "linked"))
             session._skill_dirs = [d]
             self.assertEqual(
                 session.find_skill("linked-skill"),

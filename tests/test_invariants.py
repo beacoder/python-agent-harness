@@ -62,6 +62,7 @@ from python_agent_harness.tools import default_registry  # noqa: E402
 from tests.support import (
     plan_cleanup,  # noqa: F401,E402  (side-effect: auto-remove /tmp plan dirs)
     session_sandbox,  # noqa: F401,E402  (side-effect: redirect SESSION_DIR)
+    symlink_or_skip,
 )
 from tests.support.agent_test_utils import (  # noqa: E402
     ParallelToolSession,
@@ -769,7 +770,7 @@ class TestPlanModeWriteGuard(unittest.TestCase):
                 self.assertIn("step 1", f.read())
             # a symlink resolving to the plan file IS the plan file
             link = os.path.join(tmpdir, "plan-link.txt")
-            os.symlink(plan_file, link)
+            symlink_or_skip(self, plan_file, link)
             r = session.execute_tool(
                 "Write",
                 {"path": tmpdir, "filename": "plan-link.txt", "content": "via link"},
@@ -787,7 +788,7 @@ class TestPlanModeWriteGuard(unittest.TestCase):
             real = os.path.join(tmpdir, "real")
             os.makedirs(real)
             link = os.path.join(tmpdir, "link")
-            os.symlink(real, link)
+            symlink_or_skip(self, real, link)
             with mock.patch(
                 "python_agent_harness.core.planmode._plan_temp_dir",
                 return_value=link,
@@ -1355,7 +1356,9 @@ class TestRetryExhaustionTerminates(unittest.TestCase):
         # budget boundary raises), then give up: no unbounded retrying,
         # and the tiny backoff bounds the wall time
         self.assertEqual(DropHandler.stream_count, 5)
-        self.assertLess(elapsed, 5.0)
+        # generous enough for slow Windows loopback/DNS; an unbounded retry
+        # loop would still blow far past it
+        self.assertLess(elapsed, 15.0)
         # nothing was committed: no partial stream text ever reached
         # the conversation or the shared history
         self.assertEqual([m.text() for m in loop.messages], ["hi"])
