@@ -29,6 +29,7 @@ from .commands import CommandMixin
 from .input import InputMixin, SlashCompleter, UiQuestion, _history_path, _make_prompt_session
 from .mouse import MouseSession, apply_typed
 from .render import RenderMixin, safe_markup
+from .stdin_watch import CtrlCWatcher, needs_byte_watch
 
 # Unexpected UI exceptions in a row (no successful input read in
 # between) after which the main loop stops recovering and re-raises.
@@ -93,6 +94,8 @@ class Tui(RenderMixin, InputMixin, CommandMixin):
         # Mouse session of the run in progress (None outside a run): a
         # click has to ask the terminal where the panel is on screen.
         self._mouse: MouseSession | None = None
+        # Set when Ctrl-C arrived as a byte on stdin (pty terminals).
+        self._stdin_cancel = False
         # Text typed while the mouse reader owned the terminal during a
         # run: replayed into the next input prompt instead of dropped.
         self._typed_during_run = ""
@@ -413,6 +416,43 @@ class Tui(RenderMixin, InputMixin, CommandMixin):
         """
         self._typed_during_run = apply_typed(self._typed_during_run, text)
 
+    def _start_ctrl_c_watch(self) -> CtrlCWatcher | None:
+        """Cancel the run on a Ctrl-C *byte* where the console sends none.
+
+        Under a pty (Git Bash / mintty) Ctrl-C is ``0x03`` on stdin rather
+        than a console event, and nothing else reads stdin during a run.
+        """
+        if not needs_byte_watch():
+            return None
+        self._stdin_cancel = False
+        watcher = CtrlCWatcher(self._cancel_from_stdin, self._collect_typed)
+        watcher.start()
+        return watcher
+
+    def _cancel_from_stdin(self) -> None:
+        self._stdin_cancel = True
+        self._controller.cancel()
+
+    def _pause_ctrl_c_watch(self, watcher: CtrlCWatcher | None) -> None:
+        # None off the pty case (POSIX): nothing to fence, prompt_toolkit
+        # owns stdin anyway
+        if watcher is not None:
+            watcher.pause()
+
+    def _resume_ctrl_c_watch(self, watcher: CtrlCWatcher | None) -> None:
+        if watcher is not None:
+            watcher.resume()
+
+    def _stop_ctrl_c_watch(self, watcher: CtrlCWatcher | None) -> bool:
+        """Stop the reader; True when a Ctrl-C byte arrived during the run."""
+        if watcher is not None:
+            watcher.stop()
+        cancelled, self._stdin_cancel = self._stdin_cancel, False
+        if cancelled:
+            self.console.print("\n[dim]execution cancelled — add more messages or /exit[/dim]")
+            self._flush()
+        return cancelled
+
     def _abandon_run(self) -> None:
         """Cancel the active run and release what it holds (UI side)."""
         self._controller.cancel()
@@ -451,6 +491,7 @@ class Tui(RenderMixin, InputMixin, CommandMixin):
             on_text=self._collect_typed,
         )
         self._mouse = mouse
+        watcher = self._start_ctrl_c_watch()
         with Live(
             self._render_frame(),
             console=self.console,
@@ -463,9 +504,14 @@ class Tui(RenderMixin, InputMixin, CommandMixin):
                     if self.question is not None:
                         live.stop()
                         # prompt_toolkit owns stdin here: mouse reports
-                        # would land in the answer buffer as garbage
+                        # would land in the answer buffer as garbage, and
+                        # the byte watcher would race it for keystrokes
+                        # (a Ctrl-C typed to the prompt must cancel the
+                        # input, not the run)
                         mouse.disable()
+                        self._pause_ctrl_c_watch(watcher)
                         self._ask_question_blocking()
+                        self._resume_ctrl_c_watch(watcher)
                         mouse.enable()
                         live.start()
                         continue
@@ -477,10 +523,13 @@ class Tui(RenderMixin, InputMixin, CommandMixin):
                 self._flush()
             finally:
                 mouse.disable()
+                cancelled = self._stop_ctrl_c_watch(watcher)
                 self._mouse = None
         # run finished: the last Live frame stays on screen, but the
         # in-place redraws never reached the scrollback — print the
         # full conversation so the user can scroll back through it
+        if cancelled:
+            return True
         self._dump_conversation()
         return False
 
@@ -493,16 +542,25 @@ class Tui(RenderMixin, InputMixin, CommandMixin):
         """
         self.console.print(self._render_frame())
         self._flush()
-        while worker.is_alive():
-            if self.question is not None:
-                self._ask_question_blocking()
-                continue
-            self._data_event.wait(timeout=0.1)
-            self._data_event.clear()
+        watcher = self._start_ctrl_c_watch()
+        cancelled = False
+        try:
+            while worker.is_alive():
+                if self.question is not None:
+                    self._pause_ctrl_c_watch(watcher)
+                    self._ask_question_blocking()
+                    self._resume_ctrl_c_watch(watcher)
+                    continue
+                self._data_event.wait(timeout=0.1)
+                self._data_event.clear()
+                self.console.print(self._render_frame())
+                self._flush()
             self.console.print(self._render_frame())
             self._flush()
-        self.console.print(self._render_frame())
-        self._flush()
+        finally:
+            cancelled = self._stop_ctrl_c_watch(watcher)
+        if cancelled:
+            return True
         self._dump_conversation()
         return False
 
