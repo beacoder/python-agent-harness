@@ -1,5 +1,7 @@
 """Configuration-file tests (LLM settings via TOML, no env vars required)."""
 
+import contextlib
+import importlib
 import json
 import os
 import sys
@@ -1009,6 +1011,194 @@ class TestNonObjectSections(unittest.TestCase):
         self.assertEqual(config.load_llm_config(path)["base_url"], config.DEFAULT_LLM["base_url"])
         self.assertEqual(config.load_subagent_overrides(path), {})
         self.assertEqual(config.load_headless_limits(path), (None, None))
+
+
+#: Environment that steers the platform default directory.
+_LOCATION_ENV = (
+    "APPDATA",
+    "LOCALAPPDATA",
+    "XDG_CONFIG_HOME",
+    "XDG_DATA_HOME",
+    "HOME",
+    "USERPROFILE",
+    "PYTHON_AGENT_HARNESS_CONFIG",
+)
+
+
+@contextlib.contextmanager
+def _platform(platform: str, env: dict[str, str], home: str):
+    """Reload ``config`` as if running on PLATFORM with ENV and HOME.
+
+    The default locations are module constants computed once at import, so
+    they can only be exercised by reloading under a patched environment.
+    The previous module state is restored on exit.
+    """
+    saved = {k: os.environ.get(k) for k in _LOCATION_ENV}
+    for key in _LOCATION_ENV:
+        os.environ.pop(key, None)
+    os.environ.update(env)
+    patches = [
+        mock.patch.object(sys, "platform", platform),
+        mock.patch.object(Path, "home", classmethod(lambda cls: Path(home))),
+    ]
+    try:
+        for patch in patches:
+            patch.start()
+        importlib.reload(config)
+        yield config
+    finally:
+        for patch in reversed(patches):
+            patch.stop()
+        for key, value in saved.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+        importlib.reload(config)
+
+
+class TestDefaultConfigLocation(unittest.TestCase):
+    """The OS decides where the default config file lives.
+
+    A regression here is silent: the tool starts, loads code defaults, and
+    the user's real file is never read.
+    """
+
+    def test_windows_uses_appdata_roaming(self):
+        env = {"APPDATA": r"D:\roaming", "LOCALAPPDATA": r"D:\local"}
+        with _platform("win32", env, r"D:\home") as cfg:
+            self.assertEqual(cfg.CONFIG_DIR, Path(r"D:\roaming") / "python-agent-harness")
+            self.assertEqual(cfg.CONFIG_FILE, Path(r"D:\roaming\python-agent-harness\config.json"))
+
+    def test_windows_sessions_use_localappdata(self):
+        env = {"APPDATA": r"D:\roaming", "LOCALAPPDATA": r"D:\local"}
+        with _platform("win32", env, r"D:\home") as cfg:
+            self.assertEqual(
+                cfg.SESSION_DIR / cfg.SESSION_SUBDIR,
+                Path(r"D:\local") / "python-agent-harness" / "sessions",
+            )
+
+    def test_windows_prefers_xdg_config_home(self):
+        env = {"APPDATA": r"D:\roaming", "XDG_CONFIG_HOME": r"D:\xdg"}
+        with _platform("win32", env, r"D:\home") as cfg:
+            self.assertEqual(cfg.CONFIG_DIR, Path(r"D:\xdg") / "python-agent-harness")
+
+    def test_windows_prefers_xdg_data_home_for_sessions(self):
+        env = {"LOCALAPPDATA": r"D:\local", "XDG_DATA_HOME": r"D:\xdgdata"}
+        with _platform("win32", env, r"D:\home") as cfg:
+            self.assertEqual(
+                cfg.SESSION_DIR / cfg.SESSION_SUBDIR,
+                Path(r"D:\xdgdata") / "python-agent-harness" / "sessions",
+            )
+
+    def test_windows_falls_back_to_home_when_appdata_missing(self):
+        with _platform("win32", {}, r"D:\home") as cfg:
+            self.assertEqual(
+                cfg.CONFIG_FILE,
+                Path(r"D:\home") / "AppData" / "Roaming" / "python-agent-harness" / "config.json",
+            )
+
+    def test_posix_uses_dot_config(self):
+        with _platform("linux", {}, "/home/me") as cfg:
+            self.assertEqual(cfg.CONFIG_DIR, Path("/home/me/.config/python-agent-harness"))
+            self.assertEqual(
+                cfg.CONFIG_FILE, Path("/home/me/.config/python-agent-harness/config.json")
+            )
+
+    def test_posix_sessions_use_local_share(self):
+        with _platform("linux", {}, "/home/me") as cfg:
+            self.assertEqual(
+                cfg.SESSION_DIR / cfg.SESSION_SUBDIR,
+                Path("/home/me/.local/share/python-agent-harness/sessions"),
+            )
+
+    def test_posix_prefers_xdg_dirs(self):
+        env = {"XDG_CONFIG_HOME": "/xdg/cfg", "XDG_DATA_HOME": "/xdg/data"}
+        with _platform("linux", env, "/home/me") as cfg:
+            self.assertEqual(cfg.CONFIG_FILE, Path("/xdg/cfg/python-agent-harness/config.json"))
+            self.assertEqual(
+                cfg.SESSION_DIR / cfg.SESSION_SUBDIR,
+                Path("/xdg/data/python-agent-harness/sessions"),
+            )
+
+    def test_macos_matches_posix_layout(self):
+        with _platform("darwin", {}, "/Users/me") as cfg:
+            self.assertEqual(
+                cfg.CONFIG_FILE, Path("/Users/me/.config/python-agent-harness/config.json")
+            )
+
+    def test_windows_and_posix_disagree(self):
+        """Guard against collapsing to one branch: the two platforms must differ."""
+        with _platform("win32", {"APPDATA": r"C:\r"}, r"C:\home") as cfg:
+            windows = cfg.CONFIG_FILE
+        with _platform("linux", {}, "/home/me") as cfg:
+            posix = cfg.CONFIG_FILE
+        self.assertNotEqual(windows, posix)
+        self.assertNotIn("AppData", str(posix))
+        self.assertNotIn(".config", str(windows))
+
+
+class TestDefaultConfigFileIsLoaded(unittest.TestCase):
+    """A config file sitting at the default location must be the one applied.
+
+    Regression: a stale file at the default path won over the user's real
+    config held elsewhere, so the CLI silently ran with code defaults.
+    """
+
+    def _write(self, path: Path, model: str) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(
+            json.dumps({"llm": {"base_url": "https://example.test/v1", "model": model}}),
+            encoding="utf-8",
+        )
+
+    def test_default_file_is_read_without_explicit_path(self):
+        with (
+            tempfile.TemporaryDirectory() as d,
+            _platform("linux", {"XDG_CONFIG_HOME": d}, "/home/me") as cfg,
+        ):
+            self._write(cfg.CONFIG_FILE, "from-default-file")
+            self.assertEqual(cfg._config_path(), cfg.CONFIG_FILE)
+            self.assertEqual(cfg.load_llm_config()["model"], "from-default-file")
+
+    def test_windows_default_file_is_read_without_explicit_path(self):
+        with (
+            tempfile.TemporaryDirectory() as d,
+            _platform("win32", {"APPDATA": d}, r"D:\home") as cfg,
+        ):
+            self._write(cfg.CONFIG_FILE, "from-appdata")
+            self.assertEqual(cfg.load_llm_config()["model"], "from-appdata")
+
+    def test_missing_default_file_falls_back_to_code_defaults(self):
+        with (
+            tempfile.TemporaryDirectory() as d,
+            _platform("linux", {"XDG_CONFIG_HOME": d}, "/home/me") as cfg,
+        ):
+            self.assertFalse(cfg.CONFIG_FILE.exists())
+            self.assertEqual(cfg.load_llm_config()["base_url"], "https://api.openai.com/v1")
+
+    def test_explicit_config_wins_over_default_file(self):
+        """What bit the user: --config pointed at an old copy and silently won."""
+        with (
+            tempfile.TemporaryDirectory() as d,
+            _platform("linux", {"XDG_CONFIG_HOME": d}, "/home/me") as cfg,
+        ):
+            self._write(cfg.CONFIG_FILE, "default-model")
+            other = Path(d) / "old-copy.json"
+            self._write(other, "stale-model")
+            self.assertEqual(cfg.load_llm_config()["model"], "default-model")
+            self.assertEqual(cfg.load_llm_config(other)["model"], "stale-model")
+
+    def test_env_var_wins_over_default_file(self):
+        with (
+            tempfile.TemporaryDirectory() as d,
+            _platform("linux", {"XDG_CONFIG_HOME": d}, "/home/me") as cfg,
+        ):
+            self._write(cfg.CONFIG_FILE, "default-model")
+            other = Path(d) / "env.json"
+            self._write(other, "env-model")
+            with mock.patch.dict(os.environ, {"PYTHON_AGENT_HARNESS_CONFIG": str(other)}):
+                self.assertEqual(cfg.load_llm_config()["model"], "env-model")
 
 
 if __name__ == "__main__":

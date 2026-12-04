@@ -33,7 +33,7 @@ python-agent-harness run
 
 Optional extras: `[mcp]` for MCP server integration, `[dev]` for development tools.
 
-Edit the config file and set your `base_url`, `api_key`, and `model` — `~/.config/python-agent-harness/config.json` on Linux/macOS, `%APPDATA%\python-agent-harness\config.json` on Windows.
+Edit the config file and set your `base_url`, `api_key`, and `model` — `~/.config/python-agent-harness/config.json` on Linux/macOS, `C:\Users\<you>\AppData\Roaming\python-agent-harness\config.json` on Windows.
 
 ## Features
 
@@ -110,7 +110,7 @@ Agent files are markdown (`.md`) in `prompts/agents/`. Files in `paths.agent_pat
 
 ## Configuration
 
-All LLM settings live in `~/.config/python-agent-harness/config.json` (`%APPDATA%\python-agent-harness\config.json` on Windows). Environment variables are optional.
+All LLM settings live in `~/.config/python-agent-harness/config.json` (`C:\Users\<you>\AppData\Roaming\python-agent-harness\config.json` on Windows). Environment variables are optional.
 
 ```json
 {
@@ -212,8 +212,8 @@ Most of [opencode](https://github.com/anomalyco/opencode)'s prompts and core beh
 Native Windows 10/11 is supported — no WSL required. [Git for Windows](https://git-scm.com/download/win) is strongly recommended.
 
 - **Shell** — the `Bash` tool and hooks pick, in order: **Git Bash** → **PowerShell** (`pwsh`/`powershell`) → **cmd.exe**. With Git Bash installed, POSIX commands (`sleep`, `&&`, `$VAR`) work as usual; otherwise write hooks and `Bash` calls for PowerShell or cmd.
-- **Paths** — `/` and `\` are both accepted by the tools, `@file` attachments, tab completion, and the `--config` / `--project` / `--restore` flags. MSYS-style drive paths (as printed by Git Bash) are translated: `/d/workspace` → `D:/workspace`.
-- **Config & sessions** — `%APPDATA%\python-agent-harness\config.json` and `%LOCALAPPDATA%\python-agent-harness\sessions\`. `XDG_CONFIG_HOME` / `XDG_DATA_HOME` still take precedence. LLM request logs go to `%TEMP%` unless `LLM_LOG_DIR` is set.
+- **Paths** — `/` and `\` are both accepted by the tools, `@file` attachments, and tab completion. MSYS-style drive paths (as printed by Git Bash) are translated: `/d/workspace` → `D:/workspace`.
+- **Config & sessions** — `C:\Users\<you>\AppData\Roaming\python-agent-harness\config.json` (`%APPDATA%`) and `C:\Users\<you>\AppData\Local\python-agent-harness\sessions\` (`%LOCALAPPDATA%`). `XDG_CONFIG_HOME` / `XDG_DATA_HOME` still take precedence. LLM request logs go to `%TEMP%` unless `LLM_LOG_DIR` is set.
 - **Tools** — Windows lacks GNU `patch` / `tree` / `grep` and POSIX `find`, so `Edit`, `Glob`, `Grep`, and `Bash` use native implementations: git-delegated where possible, pure Python otherwise. Having `git` installed is recommended.
 - **Mouse** — terminal mouse reporting is unavailable on Windows (no `termios`); the TUI is keyboard-only there.
 
