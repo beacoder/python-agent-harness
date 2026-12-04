@@ -36,11 +36,42 @@ def _ctx(session: FakeSession | None = None) -> ToolContext:
     return ToolContext(session or FakeSession())
 
 
-def _win_tool(shell: tuple[str, list[str]] = ("git bash", ["bash", "-c"])) -> bw.BashWin:
+# The shell ``BashWin`` would really use here.  ``find_shell()`` resolves
+# Git Bash to an absolute path and rejects the WSL launcher — which is what
+# a bare ``bash`` resolves to when PATH has System32 before Git (GitHub's
+# Windows runners), so pinning ``["bash", "-c"]`` ran the command inside a
+# Linux VM that has neither the file nor the process tree.
+_REAL_SHELL = wp.find_shell()
+_NEEDS_BASH = unittest.skipUnless(
+    _REAL_SHELL[0] == "git bash",
+    f"needs Git Bash; find_shell() found {_REAL_SHELL[0]} on this host",
+)
+
+
+def _win_tool(shell: tuple[str, list[str]] | None = None) -> bw.BashWin:
     tool = bw.BashWin()
-    tool._shell = shell
+    tool._shell = shell or _REAL_SHELL
     tool._apply_shell_note()
     return tool
+
+
+class TestRealShellPin(unittest.TestCase):
+    """The run tests must use the shell ``find_shell()`` resolves.
+
+    Pinning a bare ``"bash"`` sent them into the WSL stub on GitHub's
+    Windows runners (System32 precedes Git on PATH): the command ran in a
+    Linux VM, so the pid file the test waits for never appeared and the
+    cancel assertion saw WSL's "no installed distributions" message.
+    """
+
+    def test_resolved_shell_is_not_the_wsl_launcher(self):
+        if _REAL_SHELL[0] != "git bash":
+            self.skipTest(f"no Git Bash on this host ({_REAL_SHELL[0]})")
+        self.assertFalse(wp._is_wsl_launcher(_REAL_SHELL[1][0]))
+        self.assertTrue(os.path.isabs(_REAL_SHELL[1][0]))
+
+    def test_win_tool_defaults_to_the_resolved_shell(self):
+        self.assertEqual(_win_tool()._shell, _REAL_SHELL)
 
 
 class TestFindShell(unittest.TestCase):
@@ -369,7 +400,7 @@ class TestBashWinRun(unittest.TestCase):
         self.assertIsInstance(result, PendingToolResult)
         self.assertEqual(result.wait(), "hi\nExit code: 0")
         args = popen.call_args.args[0]
-        self.assertEqual(args[:2], ["bash", "-c"])
+        self.assertEqual(args[:2], _REAL_SHELL[1])
         self.assertEqual(args[2], "echo hi")
         kwargs = popen.call_args.kwargs
         self.assertIs(kwargs["stdin"], subprocess.DEVNULL)
@@ -385,6 +416,7 @@ class TestBashWinRun(unittest.TestCase):
         result = _win_tool().run({"command": "exit 3"}, _ctx())
         self.assertTrue(result.wait().endswith("Exit code: 3"))
 
+    @_NEEDS_BASH
     def test_cancel_kills_tree_and_reports(self):
         with tempfile.TemporaryDirectory(prefix="pah-win-kill-") as d:
             pidfile = os.path.join(d, "pid")
@@ -403,6 +435,7 @@ class TestBashWinRun(unittest.TestCase):
                 self.assertIn("cancelled", result.wait())
             self.assertTrue(tk.called)
 
+    @_NEEDS_BASH
     def test_silence_timeout_kills_gracefully(self):
         # _collect reads the timeout from bash_win's namespace; the
         # message comes from bash._timeout_message, which reads bash's.
@@ -417,6 +450,7 @@ class TestBashWinRun(unittest.TestCase):
         self.assertIn("timed out", out)
         self.assertIn("no output for 1s", out)
 
+    @_NEEDS_BASH
     def test_max_timeout_kills_gracefully(self):
         from python_agent_harness.tools import bash as bash_mod
 
@@ -431,6 +465,7 @@ class TestBashWinRun(unittest.TestCase):
         self.assertIn("timed out", out)
         self.assertIn("maximum", out)
 
+    @_NEEDS_BASH
     def test_detached_child_holding_pipe_does_not_wedge(self):
         result = _win_tool().run({"command": "sleep 2 & echo done"}, _ctx())
         start = time.monotonic()
@@ -439,6 +474,7 @@ class TestBashWinRun(unittest.TestCase):
         self.assertEqual(out, "done\nExit code: 0")
         self.assertLess(elapsed, 5)
 
+    @_NEEDS_BASH
     def test_large_output_truncated_end_to_end(self):
         result = _win_tool().run({"command": "seq 1 10000"}, _ctx())
         out = result.wait()
