@@ -39,6 +39,19 @@ def _fwd(*parts: str) -> str:
     return os.path.join(*parts).replace(os.sep, "/")
 
 
+def _fwd_real(*parts: str) -> str:
+    """Like ``_fwd``, for a path the tool resolved with ``realpath``.
+
+    ``GlobWin`` realpaths its search path, and GitHub's Windows runners
+    hand out ``TEMP`` in 8.3 short form (``C:\\Users\\RUNNER~1\\...``):
+    realpath expands that to ``C:\\Users\\runneradmin\\...``.  Comparing
+    against the raw tempdir spelling would fail there while passing on a
+    host whose temp path is already long.  (Grep's backends walk the path
+    as given, so those assertions keep using ``_fwd``.)
+    """
+    return _fwd(os.path.realpath(os.path.join(*parts)))
+
+
 class TestGlobWinWalk(unittest.TestCase):
     def _tree(self, d: str) -> None:
         os.makedirs(os.path.join(d, "src", "deep"))
@@ -60,9 +73,9 @@ class TestGlobWinWalk(unittest.TestCase):
             self._tree(d)
             with mock.patch("python_agent_harness.tools.glob_win._git_root", return_value=None):
                 out = GlobWin().run({"pattern": "*.py", "path": d}, _ctx())
-        self.assertIn(_fwd(d, "a.py"), out)
-        self.assertIn(_fwd(d, "src", "b.py"), out)
-        self.assertIn(_fwd(d, "src", "deep", "c.py"), out)
+        self.assertIn(_fwd_real(d, "a.py"), out)
+        self.assertIn(_fwd_real(d, "src", "b.py"), out)
+        self.assertIn(_fwd_real(d, "src", "deep", "c.py"), out)
         self.assertNotIn("notes.txt", out)
         self.assertNotIn("\\", out)
 
@@ -116,17 +129,17 @@ class TestGlobWinWalk(unittest.TestCase):
             self._tree(d)
             with mock.patch("python_agent_harness.tools.glob_win._git_root", return_value=None):
                 out = GlobWin().run({"pattern": "*.py", "path": d, "depth": 2}, _ctx())
-        self.assertIn(_fwd(d, "a.py"), out)
-        self.assertIn(_fwd(d, "src", "b.py"), out)
-        self.assertNotIn(_fwd(d, "src", "deep", "c.py"), out)
+        self.assertIn(_fwd_real(d, "a.py"), out)
+        self.assertIn(_fwd_real(d, "src", "b.py"), out)
+        self.assertNotIn(_fwd_real(d, "src", "deep", "c.py"), out)
 
     def test_depth_1_only_top_level(self):
         with tempfile.TemporaryDirectory() as d:
             self._tree(d)
             with mock.patch("python_agent_harness.tools.glob_win._git_root", return_value=None):
                 out = GlobWin().run({"pattern": "*.py", "path": d, "depth": 1}, _ctx())
-        self.assertIn(_fwd(d, "a.py"), out)
-        self.assertNotIn(_fwd(d, "src", "b.py"), out)
+        self.assertIn(_fwd_real(d, "a.py"), out)
+        self.assertNotIn(_fwd_real(d, "src", "b.py"), out)
 
     def test_case_insensitive_match(self):
         with tempfile.TemporaryDirectory() as d:
