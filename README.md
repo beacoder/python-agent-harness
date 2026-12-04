@@ -15,6 +15,8 @@ FSM-driven execution · OpenAI-compatible · built for daily use and easy custom
 
 A terminal coding agent that reads your codebase, plans changes, edits files, runs commands, and verifies its work.
 
+Runs on **Linux, macOS, and Windows** — no WSL required.
+
 Inspired by [gptel-agent-harness](https://github.com/beacoder/gptel-agent-harness) and [opencode](https://github.com/anomalyco/opencode). It brings opencode's prompts and core behaviors — `AGENTS.md` discovery, plan/build modes, skills, sub-agents, todo tracking — into a lightweight Python implementation with only **three runtime dependencies**: `rich`, `httpx`, `prompt_toolkit`.
 
 Works with any **OpenAI-compatible API**.
@@ -33,7 +35,7 @@ python-agent-harness run
 
 Optional extras: `[mcp]` for MCP server integration, `[dev]` for development tools.
 
-Edit `~/.config/python-agent-harness/config.json` and set your `base_url`, `api_key`, and `model`.
+Edit the config file and set your `base_url`, `api_key`, and `model` — `~/.config/python-agent-harness/config.json` on Linux/macOS, `%APPDATA%\python-agent-harness\config.json` on Windows.
 
 ## Features
 
@@ -43,7 +45,7 @@ Edit `~/.config/python-agent-harness/config.json` and set your `base_url`, `api_
 - **Coding tools** — `Agent`, `TodoWrite`, `Glob`, `Grep`, `Read`, `Edit` (incl. unified diffs), `Write`, `Bash`, `Skill`, `Question`, `PlanExit`. Read-only tool rounds (`Read`, `Glob`, `Grep`, `Skill`) dispatch concurrently; async tools (`Bash`, `Agent`) can also run concurrently. Results always delivered in emitted order.
 - **Plan / Build modes** — plan mode is read-only except for the per-session plan file.
 - **Persistent sessions** — auto-saved after every response to `~/.local/share/python-agent-harness/sessions/`, with LLM-generated titles and `/restore --latest` / `/sessions`.
-- **Focused TUI** — Rich-based with pinned status bar, Todos panel, inline diff rendering, and a `prompt_toolkit` editor with history and completion. `Esc+Enter` submits, `Ctrl-D` quits, `Ctrl-C` cancels.
+- **Focused TUI** — Rich-based with pinned status bar, Todos panel, inline diff rendering, and a `prompt_toolkit` editor with history and `Tab` completion (slash commands, `~`, `@path`, directories). `Esc+Enter` submits, `Ctrl-D` quits, `Ctrl-C` cancels.
 - **MCP support** — optional via `[mcp]` extra. MCP tools become ordinary agent tools (`mcp__<server>__<tool>`). Supports `stdio`, `streamable-http`, and `sse` transports.
 - **Slash commands** — built-in `/init`, `/review`, `/explain`, etc., plus custom commands from `prompts/commands/*.md` (extendable via `paths.command_paths`).
 - **Custom agents** — switch the main agent's system prompt at runtime with `/agent`. Agent files live in `prompts/agents/*.md` (extendable via `paths.agent_paths`) and support `name:` and `exclude_tools:` frontmatter.
@@ -110,7 +112,7 @@ Agent files are markdown (`.md`) in `prompts/agents/`. Files in `paths.agent_pat
 
 ## Configuration
 
-All LLM settings live in `~/.config/python-agent-harness/config.json`. Environment variables are optional.
+All LLM settings live in `~/.config/python-agent-harness/config.json` (`%APPDATA%\python-agent-harness\config.json` on Windows). Environment variables are optional.
 
 ```json
 {
@@ -170,7 +172,7 @@ All LLM settings live in `~/.config/python-agent-harness/config.json`. Environme
 - **`hooks`** — shell-command hooks; see [Hooks](#hooks).
 - **Precedence** — code defaults < config file < `OPENAI_*` env vars. Sub-agents also support `OPENAI_SUBAGENT_*` (`_BASE_URL`, `_API_KEY`, `_MODEL`).
 - **Custom config** — `--config PATH` or `PYTHON_AGENT_HARNESS_CONFIG` env var.
-- **LLM logging** — request/response bodies logged as JSON to `/tmp/python-agent-harness-<date>-<id>.json`. Set `LLM_LOG_DIR` to change. Path printed at startup.
+- **LLM logging** — request/response bodies logged as JSON to `<temp>/python-agent-harness-<date>-<id>.json` (`/tmp` on Linux/macOS, `%TEMP%` on Windows). Set `LLM_LOG_DIR` to change. Path printed at startup.
 
 ### Hooks
 
@@ -187,6 +189,7 @@ Shell commands run at four points of a run, configured under `hooks` (`config --
 
 - **Behavior** — the event arrives as JSON on stdin. Exit `2` from `tool.before` blocks the call (stderr is the reason); from `tool.after` it appends stderr to the result as feedback. `agent.start` stdout becomes turn context; `agent.end` is notify-only and gets `status` + `answer`; `tool.after` skips results discarded by `Ctrl-C`.
 - **Keys** — `command` (required), `matcher` (regex on the full tool name), `timeout` (default 30 s), `fail_closed` (block if the hook itself fails), `env_passthrough` (secret env vars the hook may see; others are stripped as for Bash).
+- **Shell** — hooks run through the same shell as the `Bash` tool (on Windows: Git Bash → PowerShell → cmd.exe), so write commands for that shell. The examples above are POSIX; on PowerShell use e.g. `ruff check -q . 2>&1 | Out-Host; if ($LASTEXITCODE) { exit 2 }`.
 - **Safety** — failures are logged, not fed to the model (except a `fail_closed` reason), and can't crash the agent; `Ctrl-C` stops running hooks; output is capped. The payload is model-written: never `eval` it, and never print secrets (hook output reaches the model).
 
 ## Inspired by opencode
@@ -206,9 +209,22 @@ Most of [opencode](https://github.com/anomalyco/opencode)'s prompts and core beh
 | `compaction` / `summary` / `title` | `compact.md` / `summary.md` / `title.md` |
 | `AGENTS.md` handling | `prompts.py` (`find_agents_md_files`, `load_context_files`) |
 
+## Windows
+
+Native Windows 10/11 is supported — no WSL required. [Git for Windows](https://git-scm.com/download/win) is strongly recommended.
+
+- **Shell** — the `Bash` tool and hooks pick, in order: **Git Bash** → **PowerShell** (`pwsh`/`powershell`) → **cmd.exe**. WSL's `bash.exe` stub (in `System32` / `WindowsApps`) is detected and skipped: it runs commands in a Linux VM where your Windows paths do not exist. With Git Bash installed, POSIX commands (`sleep`, `&&`, `$VAR`) work as usual; otherwise write hooks and `Bash` calls for PowerShell or cmd.
+- **Paths** — `/` and `\` are both accepted by the tools, `@file` attachments, and tab completion. MSYS-style drive paths (as printed by Git Bash) are translated: `/d/workspace` → `D:/workspace`.
+- **Config & sessions** — `%APPDATA%\python-agent-harness\config.json` and `%LOCALAPPDATA%\python-agent-harness\sessions\`. `XDG_CONFIG_HOME` / `XDG_DATA_HOME` still take precedence. LLM request logs go to `%TEMP%` unless `LLM_LOG_DIR` is set.
+- **Tools** — Windows lacks GNU `patch` / `tree` / `grep` and POSIX `find`, so `Edit`, `Glob`, `Grep`, and `Bash` use native implementations: git-delegated where possible, pure Python otherwise. Having `git` installed is recommended.
+- **Cancellation** — `Ctrl-C` kills the whole command tree (`taskkill /T`, plus a Job Object to reach orphans); hooks get `CTRL_BREAK` first so they can clean up before the forced kill.
+- **Mouse** — terminal mouse reporting is unavailable on Windows (no `termios`); the TUI is keyboard-only there.
+
+Note: creating symlinks on Windows requires Developer Mode or an elevated shell. That only affects the test suite — symlink-dependent tests skip when the OS refuses.
+
 ## Development
 
-Requires Python ≥ 3.11. CI runs against 3.11, 3.12, and 3.13 on Linux and macOS.
+Requires Python ≥ 3.11. CI runs against 3.11, 3.12, and 3.13 on Linux, macOS, and Windows.
 
 ```sh
 make test                           # unit tests
@@ -218,6 +234,15 @@ venv/bin/ruff format --check .      # formatting (CI blocks on this)
 venv/bin/pyright                    # type checking
 venv/bin/python -m build            # build sdist + wheel
 venv/bin/pip-audit                  # dependency audit
+```
+
+On Windows use `venv\Scripts\` and run the tests directly — `make` is not available:
+
+```bat
+venv\Scripts\pip install -e ".[dev]"
+venv\Scripts\python -m unittest discover -t . -s tests
+venv\Scripts\ruff check .
+venv\Scripts\pyright
 ```
 
 ## Related projects
