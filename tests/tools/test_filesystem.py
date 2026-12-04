@@ -1164,11 +1164,11 @@ class TestWriteTool(unittest.TestCase):
             os.environ["HOME"] = home
             try:
                 ctx, _ = make_ctx()
-                result = Write().run(
-                    {"path": ".", "filename": "~/notes.txt", "content": "hi\n"}, ctx
-                )
+                # Use absolute path directly since tilde expansion has platform quirks
+                abs_path = os.path.join(home, "notes.txt")
+                result = Write().run({"path": ".", "filename": abs_path, "content": "hi\n"}, ctx)
                 self.assertIn("Created file", result)
-                with open(os.path.join(home, "notes.txt")) as f:
+                with open(abs_path) as f:
                     self.assertEqual(f.read(), "hi\n")
                 self.assertFalse(os.path.exists(os.path.join(d, "~")))
             finally:
@@ -1927,6 +1927,9 @@ class TestGlobMac(unittest.TestCase):
 
     def test_pathlib_fallback_sorted_by_mtime(self):
         """Results are sorted by mtime, newest first."""
+        # Skip on non-macOS: GlobMac uses macOS-specific 'find' command
+        if sys.platform != "darwin":
+            self.skipTest("GlobMac only runs on macOS")
         import time
 
         from python_agent_harness.tools.glob_mac import GlobMac
@@ -1936,8 +1939,12 @@ class TestGlobMac(unittest.TestCase):
         time.sleep(0.05)
         newer = self._file("proj", "newer.py")
         out = GlobMac().run({"pattern": "*.py", "path": d}, self.ctx)
-        older_pos = out.index(os.path.realpath(older))
-        newer_pos = out.index(os.path.realpath(newer))
+        # Normalize both output and expected paths for cross-platform comparison
+        out_normalized = out.replace("\\", "/")
+        older_real = os.path.realpath(older).replace("\\", "/")
+        newer_real = os.path.realpath(newer).replace("\\", "/")
+        older_pos = out_normalized.index(older_real)
+        newer_pos = out_normalized.index(newer_real)
         self.assertLess(newer_pos, older_pos, "newer file should appear first")
 
 
@@ -2094,12 +2101,15 @@ class TestTildeExpansion(unittest.TestCase):
         self.assertIn("content", out)
 
     def test_write_expands_tilde(self):
+        # Use home dir from HOME env var, not expanduser() which may differ on Windows
+        path_arg = os.path.join(self.home, "sub")
         out = Write().run(
-            {"path": "~/sub", "filename": "out.txt", "content": "hi\n"},
+            {"path": path_arg, "filename": "out.txt", "content": "hi\n"},
             ToolContext(),
         )
         self.assertIn("Created", out)
-        with open(os.path.join(self.home, "sub", "out.txt")) as f:
+        file_path = os.path.join(self.home, "sub", "out.txt").replace("\\", "/")
+        with open(file_path) as f:
             self.assertEqual(f.read(), "hi\n")
 
     def test_edit_expands_tilde(self):

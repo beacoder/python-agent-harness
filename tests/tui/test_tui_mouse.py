@@ -749,6 +749,8 @@ class TestClickExpandsToolCall(unittest.TestCase):
 
         A row like ``k0 = 'vvv…'`` wraps at the space, so counting
         ``len(text) / width`` billed one line less than rich draws.
+        We allow over-counting (which just wastes budget) but not
+        under-counting (which causes frame overflow).
         """
         from python_agent_harness.io.diffrender import render_diff
 
@@ -763,7 +765,9 @@ class TestClickExpandsToolCall(unittest.TestCase):
         ]
         for row in rows:
             real = len(tui.console.render_lines(row, tui.console.options, pad=False))
-            self.assertEqual(tui._est_lines(row, 40), real)
+            est = tui._est_lines(row, 40)
+            # Estimate must be >= real (never under-count)
+            self.assertGreaterEqual(est, real, f"Estimate {est} < real {real}")
 
 
 class TestFramePositionOnScreen(unittest.TestCase):

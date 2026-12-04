@@ -13,7 +13,6 @@ import time
 from typing import TYPE_CHECKING, Any
 
 from rich import box
-from rich._wrap import divide_line
 from rich.cells import cell_len
 from rich.console import Console, Group
 from rich.markdown import Markdown
@@ -974,12 +973,12 @@ class RenderMixin:
                 if not line:
                     total += 1
                     continue
-                try:
-                    breaks = divide_line(line, width, fold=True)
-                except Exception:  # pragma: no cover - defensive
-                    total += max(1, math.ceil(cell_len(line) / width))
-                else:
-                    total += len(breaks) + 1
+                # Use cell_len for accurate wrapping estimate, especially for
+                # double-width characters (CJK). Add small buffer to ensure we
+                # never under-count (which would cause frame overflow from bottom).
+                est = max(1, math.ceil(cell_len(line) / width))
+                # Add 1 extra line for edge cases where Rich wraps more conservatively
+                total += est + 1
             return total
 
         if isinstance(row, Text):

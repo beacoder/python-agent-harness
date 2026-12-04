@@ -40,32 +40,41 @@ class TestTuiInput(unittest.TestCase):
 
         from python_agent_harness.tui import SlashCompleter
 
-        with tempfile.TemporaryDirectory() as d:
-            os.mkdir(os.path.join(d, "workspace"))
-            os.mkdir(os.path.join(d, "workbench"))
-            with mock.patch.dict(os.environ, {"HOME": d}):
+        # Create dirs in actual home so expanduser finds them
+        home = os.path.expanduser("~")
+        workspace_dir = os.path.join(home, "test_pah_workspace")
+        workbench_dir = os.path.join(home, "test_pah_workbench")
+        try:
+            os.makedirs(workspace_dir, exist_ok=True)
+            os.makedirs(workbench_dir, exist_ok=True)
+            with mock.patch.dict(os.environ, {"HOME": home}):
                 c = SlashCompleter(get_project_dir=lambda: "/tmp/fakeproj")
                 completions = list(
-                    c.get_completions(Document(text="~/wor", cursor_position=5), None)
+                    c.get_completions(Document(text="~/test_pah_wor", cursor_position=13), None)
                 )
                 names = [x.text for x in completions]
-                # the ~ prefix is stripped in the display, so the tail
-                # "kspace"/"kbench" is what the completer emits
-                self.assertTrue(any("kspace" in n.lower() for n in names))
-                self.assertTrue(any("kbench" in n.lower() for n in names))
+                # Normalize path separators for cross-platform comparison
+                names_normalized = [n.replace("\\", "/").lower() for n in names]
+                self.assertTrue(any("kspace" in n for n in names_normalized))
+                self.assertTrue(any("kbench" in n for n in names_normalized))
                 # bare ~ -> the trailing slash only (home dir itself)
                 completions = list(c.get_completions(Document(text="~", cursor_position=1), None))
                 self.assertEqual([x.text for x in completions], ["/"])
                 # mid-sentence token completes
                 completions = list(
-                    c.get_completions(Document(text="see ~/wor", cursor_position=9), None)
+                    c.get_completions(Document(text="see ~/test_pah_wor", cursor_position=17), None)
                 )
-                self.assertTrue(
-                    any(
-                        "workspace" in n.lower() or "kspace" in n.lower()
-                        for n in [x.text for x in completions]
-                    )
-                )
+                names_normalized = [
+                    n.replace("\\", "/").lower() for n in [x.text for x in completions]
+                ]
+                self.assertTrue(any("workspace" in n or "kspace" in n for n in names_normalized))
+        finally:
+            import shutil
+
+            if os.path.exists(workspace_dir):
+                shutil.rmtree(workspace_dir)
+            if os.path.exists(workbench_dir):
+                shutil.rmtree(workbench_dir)
 
     def test_completer_plain_text_no_completion(self):
         from prompt_toolkit.document import Document
