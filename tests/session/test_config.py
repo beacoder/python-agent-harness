@@ -1034,6 +1034,7 @@ def _platform(platform: str, env: dict[str, str], home: str):
     The previous module state is restored on exit.
     """
     saved = {k: os.environ.get(k) for k in _LOCATION_ENV}
+    saved_session_dir = config.SESSION_DIR  # reload() resets it
     for key in _LOCATION_ENV:
         os.environ.pop(key, None)
     os.environ.update(env)
@@ -1055,6 +1056,7 @@ def _platform(platform: str, env: dict[str, str], home: str):
             else:
                 os.environ[key] = value
         importlib.reload(config)
+        config.SESSION_DIR = saved_session_dir  # keep the test sandbox
 
 
 class TestDefaultConfigLocation(unittest.TestCase):
@@ -1201,6 +1203,26 @@ class TestDefaultConfigFileIsLoaded(unittest.TestCase):
             self._write(other, "env-model")
             with mock.patch.dict(os.environ, {"PYTHON_AGENT_HARNESS_CONFIG": str(other)}):
                 self.assertEqual(cfg.load_llm_config()["model"], "env-model")
+
+
+class TestPlatformReloadKeepsSessionDir(unittest.TestCase):
+    """_platform() reloads ``config``; SESSION_DIR must survive it.
+
+    Otherwise every later module's auto-save lands in the real
+    session dir instead of the tests/support/session_sandbox.py one.
+    """
+
+    def test_session_dir_survives_reload(self):
+        """A sandbox redirect set before the context must still hold after."""
+        with tempfile.TemporaryDirectory() as d:
+            before = config.SESSION_DIR
+            config.SESSION_DIR = Path(d)
+            try:
+                with _platform("linux", {"XDG_DATA_HOME": "/data"}, "/home/me"):
+                    pass
+                self.assertEqual(config.SESSION_DIR, Path(d))
+            finally:
+                config.SESSION_DIR = before
 
 
 if __name__ == "__main__":
