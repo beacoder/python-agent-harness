@@ -704,7 +704,10 @@ class TestUtf8Stdio(unittest.TestCase):
         stdout.flush()
         raw = stdout.buffer
         assert isinstance(raw, io.BytesIO)
-        self.assertEqual(raw.getvalue(), "✓ 日本 →\n".encode())
+        # text mode translates "\n" to os.linesep on write (cp1252 pipes were
+        # created with newline=None, so this is platform-dependent)
+        expected = "✓ 日本 →\n".replace("\n", os.linesep).encode()
+        self.assertEqual(raw.getvalue(), expected)
 
     def test_posix_streams_untouched(self):
         for platform in ("linux", "darwin"):
