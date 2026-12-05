@@ -18,6 +18,7 @@ from python_agent_harness.prompts import (
     load_task_completion_rules,
 )
 from python_agent_harness.prompts import core as prompts_core
+from tests.support import session_sandbox  # noqa: F401,E402  (side-effect: redirect SESSION_DIR)
 
 
 class TestTaskCompletionRules(unittest.TestCase):
