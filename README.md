@@ -187,7 +187,7 @@ Shell commands run at four points of a run, configured under `hooks` (`config --
 
 - **Behavior** — the event arrives as JSON on stdin. Exit `2` from `tool.before` blocks the call (stderr is the reason); from `tool.after` it appends stderr to the result as feedback. `agent.start` stdout becomes turn context; `agent.end` is notify-only and gets `status` + `answer`; `tool.after` skips results discarded by `Ctrl-C`.
 - **Keys** — `command` (required), `matcher` (regex on the full tool name), `timeout` (default 30 s), `fail_closed` (block if the hook itself fails), `env_passthrough` (secret env vars the hook may see; others are stripped as for Bash).
-- **Shell** — hooks run through the same shell as the `Bash` tool (on Windows: Git Bash → PowerShell → cmd.exe), so write commands for that shell. The examples above are POSIX; on PowerShell use e.g. `ruff check -q . 2>&1 | Out-Host; if ($LASTEXITCODE) { exit 2 }`.
+- **Shell** — hooks run through the same shell as the `Bash` tool: **Git Bash** (on Windows, the only supported shell — PowerShell and cmd.exe are not used). The examples above are POSIX.
 - **Safety** — failures are logged, not fed to the model (except a `fail_closed` reason), and can't crash the agent; `Ctrl-C` stops running hooks; output is capped. The payload is model-written: never `eval` it, and never print secrets (hook output reaches the model).
 
 ## Inspired by opencode
@@ -209,12 +209,12 @@ Most of [opencode](https://github.com/anomalyco/opencode)'s prompts and core beh
 
 ## Windows
 
-Native Windows 10/11 is supported — no WSL required. [Git for Windows](https://git-scm.com/download/win) is strongly recommended.
+Native Windows 10/11 is supported — no WSL required. **[Git for Windows](https://git-scm.com/download/win) is required**: it provides the only shell the harness runs commands in.
 
-- **Shell** — the `Bash` tool and hooks pick, in order: **Git Bash** → **PowerShell** (`pwsh`/`powershell`) → **cmd.exe**. With Git Bash installed, POSIX commands (`sleep`, `&&`, `$VAR`) work as usual; otherwise write hooks and `Bash` calls for PowerShell or cmd.
+- **Shell** — the `Bash` tool and hooks run commands in **Git Bash** only. PowerShell and cmd.exe are not supported (their quoting and utilities differ, and the harness's commands are POSIX). Without Git for Windows, `Bash` returns an install hint and hooks log a start error (`fail_closed` ones then block). The WSL `bash.exe` stub is rejected — it cannot be process-tree killed.
 - **Paths** — `/` and `\` are both accepted by the tools, `@file` attachments, and tab completion. MSYS-style drive paths (as printed by Git Bash) are translated: `/d/workspace` → `D:/workspace`.
 - **Config & sessions** — `C:\Users\<you>\AppData\Roaming\python-agent-harness\config.json` (`%APPDATA%`) and `C:\Users\<you>\AppData\Local\python-agent-harness\sessions\` (`%LOCALAPPDATA%`). `XDG_CONFIG_HOME` / `XDG_DATA_HOME` still take precedence. LLM request logs go to `%TEMP%` unless `LLM_LOG_DIR` is set.
-- **Tools** — Windows lacks GNU `patch` / `tree` / `grep` and POSIX `find`, so `Edit`, `Glob`, `Grep`, and `Bash` use native implementations: git-delegated where possible, pure Python otherwise. Having `git` installed is recommended.
+- **Tools** — Windows lacks GNU `patch` / `tree` / `grep` and POSIX `find`, so `Edit`, `Glob`, `Grep`, and `Bash` use native implementations: git-delegated where possible, pure Python otherwise.
 - **Mouse** — terminal mouse reporting is unavailable on Windows (no `termios`); the TUI is keyboard-only there.
 
 ## Development

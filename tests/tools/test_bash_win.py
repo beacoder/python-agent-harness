@@ -36,82 +36,82 @@ def _ctx(session: FakeSession | None = None) -> ToolContext:
     return ToolContext(session or FakeSession())
 
 
-# the shell BashWin would really use (rejects the WSL stub on CI runners)
-_REAL_SHELL = wp.find_shell()
+# the bash BashWin would really use (rejects the WSL stub on CI runners)
+_REAL_BASH = wp.find_bash()
 _NEEDS_BASH = unittest.skipUnless(
-    _REAL_SHELL[0] == "git bash",
-    f"needs Git Bash; find_shell() found {_REAL_SHELL[0]} on this host",
+    _REAL_BASH is not None and not wp._is_wsl_launcher(_REAL_BASH),
+    f"needs Git Bash; find_bash() found {_REAL_BASH!r} on this host",
 )
 
 
-def _win_tool(shell: tuple[str, list[str]] | None = None) -> bw.BashWin:
+def _win_tool(bash: str | None = _REAL_BASH) -> bw.BashWin:
     tool = bw.BashWin()
-    tool._shell = shell or _REAL_SHELL
+    tool._bash = bash
     tool._apply_shell_note()
     return tool
 
 
-class TestRealShellPin(unittest.TestCase):
-    """The run tests use the shell ``find_shell()`` resolves -- a bare
-    ``"bash"`` is the WSL stub on GitHub's Windows runners."""
+class TestRealBashPin(unittest.TestCase):
+    """The run tests use the bash ``find_bash()`` resolves (never the
+    WSL stub on GitHub's Windows runners)."""
 
-    def test_resolved_shell_is_not_the_wsl_launcher(self):
-        if _REAL_SHELL[0] != "git bash":
-            self.skipTest(f"no Git Bash on this host ({_REAL_SHELL[0]})")
-        self.assertFalse(wp._is_wsl_launcher(_REAL_SHELL[1][0]))
-        self.assertTrue(os.path.isabs(_REAL_SHELL[1][0]))
+    def test_resolved_bash_is_not_the_wsl_launcher(self):
+        if _REAL_BASH is None:
+            self.skipTest("no bash on this host")
+        self.assertFalse(wp._is_wsl_launcher(_REAL_BASH))
+        self.assertTrue(os.path.isabs(_REAL_BASH))
 
-    def test_win_tool_defaults_to_the_resolved_shell(self):
-        self.assertEqual(_win_tool()._shell, _REAL_SHELL)
+    def test_win_tool_defaults_to_the_resolved_bash(self):
+        self.assertEqual(_win_tool()._bash, _REAL_BASH)
 
 
-class TestFindShell(unittest.TestCase):
+class TestFindBash(unittest.TestCase):
     def _which(self, table: dict[str, str | None]):
         return mock.patch.object(wp.shutil, "which", side_effect=lambda n: table.get(n))
 
     def test_bash_preferred_off_windows(self):
         with self._which({"bash": "/bin/bash"}), mock.patch.object(wp, "_IS_WIN", False):
-            self.assertEqual(wp.find_shell(), ("git bash", ["/bin/bash", "-c"]))
+            self.assertEqual(wp.find_bash(), "/bin/bash")
 
-    def test_pwsh_preferred_over_powershell(self):
-        with (
-            self._which({"pwsh": "/opt/pwsh", "powershell": "/opt/powershell"}),
-            mock.patch.object(wp, "_IS_WIN", False),
-        ):
-            self.assertEqual(
-                wp.find_shell(),
-                ("PowerShell", ["/opt/pwsh", "-NoProfile", "-NonInteractive", "-EncodedCommand"]),
-            )
+    def test_sh_when_bash_missing_off_windows(self):
+        with self._which({"sh": "/bin/sh"}), mock.patch.object(wp, "_IS_WIN", False):
+            self.assertEqual(wp.find_bash(), "/bin/sh")
 
-    def test_powershell_51_fallback(self):
-        ps = "C:/Windows/System32/WindowsPowerShell/v1.0/powershell.exe"
-        with self._which({"powershell": ps}), mock.patch.object(wp, "_IS_WIN", False):
-            label, prefix = wp.find_shell()
-        self.assertEqual(label, "PowerShell")
-        self.assertEqual(prefix[0], ps)
-
-    def test_cmd_fallback_on_windows(self):
-        with (
-            self._which({}),
-            mock.patch.object(wp, "_IS_WIN", True),
-            mock.patch.object(wp, "_git_bash", return_value=None),
-            mock.patch.dict(os.environ, {"COMSPEC": r"C:\Windows\system32\cmd.exe"}),
-        ):
-            self.assertEqual(
-                wp.find_shell(),
-                ("cmd.exe", [r"C:\Windows\system32\cmd.exe", "/d", "/s", "/c"]),
-            )
-
-    def test_sh_fallback_off_windows(self):
+    def test_none_off_windows(self):
         with self._which({}), mock.patch.object(wp, "_IS_WIN", False):
-            self.assertEqual(wp.find_shell(), ("sh", ["/bin/sh", "-c"]))
+            self.assertIsNone(wp.find_bash())
 
     def test_windows_uses_git_bash_lookup(self):
         with (
             mock.patch.object(wp, "_IS_WIN", True),
             mock.patch.object(wp, "_git_bash", return_value=r"C:\Git\bin\bash.exe"),
         ):
-            self.assertEqual(wp.find_shell(), ("git bash", [r"C:\Git\bin\bash.exe", "-c"]))
+            self.assertEqual(wp.find_bash(), r"C:\Git\bin\bash.exe")
+
+    def test_windows_never_falls_back_to_powershell_or_cmd(self):
+        """No Git Bash means no shell -- never a different one."""
+        with (
+            self._which(
+                {
+                    "pwsh": r"C:\Program Files\PowerShell\7\pwsh.exe",
+                    "powershell": r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe",
+                }
+            ),
+            mock.patch.object(wp, "_IS_WIN", True),
+            mock.patch.object(wp, "_git_bash", return_value=None),
+            mock.patch.dict(os.environ, {"COMSPEC": r"C:\Windows\system32\cmd.exe"}),
+        ):
+            self.assertIsNone(wp.find_bash())
+
+
+class TestShellArgv(unittest.TestCase):
+    def test_bash_argv(self):
+        with mock.patch.object(wp, "find_bash", return_value="/bin/bash"):
+            self.assertEqual(wp.shell_argv('echo "a b"'), ["/bin/bash", "-c", 'echo "a b"'])
+
+    def test_none_without_bash(self):
+        with mock.patch.object(wp, "find_bash", return_value=None):
+            self.assertIsNone(wp.shell_argv("echo hi"))
 
 
 class TestGitBashDetection(unittest.TestCase):
@@ -175,31 +175,6 @@ class TestGitBashDetection(unittest.TestCase):
             mock.patch.object(wp.os.path, "isfile", return_value=False),
         ):
             self.assertIsNone(wp._git_bash())
-
-
-class TestShellArgs(unittest.TestCase):
-    def test_bash_argv(self):
-        self.assertEqual(
-            wp.shell_args(("git bash", ["bash", "-c"]), 'echo "a b"'), ["bash", "-c", 'echo "a b"']
-        )
-
-    def test_cmd_gets_verbatim_command_line(self):
-        shell = ("cmd.exe", [r"C:\Windows\system32\cmd.exe", "/d", "/s", "/c"])
-        args = wp.shell_args(shell, 'echo "a b" & dir')
-        # no CRT backslash-escaping of the user's quotes
-        self.assertEqual(args, r'C:\Windows\system32\cmd.exe /d /s /c "echo "a b" & dir"')
-
-    def test_cmd_path_with_spaces_is_quoted(self):
-        args = wp.shell_args(("cmd.exe", [r"C:\My Win\cmd.exe", "/d", "/s", "/c"]), "ver")
-        self.assertEqual(args, r'"C:\My Win\cmd.exe" /d /s /c "ver"')
-
-    def test_powershell_encoded_command(self):
-        import base64
-
-        args = wp.shell_args(("PowerShell", ["pwsh", "-EncodedCommand"]), 'Write-Output "a b"')
-        self.assertIsInstance(args, list)
-        self.assertEqual(args[:2], ["pwsh", "-EncodedCommand"])
-        self.assertEqual(base64.b64decode(args[2]).decode("utf-16-le"), 'Write-Output "a b"')
 
 
 class TestOutputDecoder(unittest.TestCase):
@@ -288,22 +263,15 @@ class TestProcessTree(unittest.TestCase):
 
 class TestShellNotes(unittest.TestCase):
     def test_git_bash_keeps_posix_instructions(self):
-        tool = _win_tool()
+        tool = _win_tool("C:/Git/bin/bash.exe")
         self.assertNotIn("Shell note", tool.instructions)
-        self.assertIn("git bash", tool.description)
+        self.assertIn("Git Bash", tool.description)
 
-    def test_powershell_gets_dialect_note(self):
-        tool = _win_tool(
-            ("PowerShell", ["pwsh", "-NoProfile", "-NonInteractive", "-EncodedCommand"])
-        )
+    def test_missing_git_bash_note(self):
+        tool = _win_tool(None)  # no Git Bash resolved
         self.assertIn("Shell note", tool.instructions)
-        self.assertIn("Select-String", tool.instructions)
-        self.assertIn("PowerShell", tool.description)
-
-    def test_cmd_gets_dialect_note(self):
-        tool = _win_tool(("cmd.exe", ["cmd.exe", "/d", "/s", "/c"]))
-        self.assertIn("findstr", tool.instructions)
-        self.assertIn("cmd.exe", tool.description)
+        self.assertIn("git-scm.com/download/win", tool.instructions)
+        self.assertIn("not installed", tool.description)
 
 
 class TestTaskkill(unittest.TestCase):
@@ -386,23 +354,34 @@ class TestBashWinRun(unittest.TestCase):
         fake.stdout.raw.read.side_effect = [b"hi\n", b""]
         fake.poll.return_value = 0
         fake.wait.return_value = 0
+        tool = _win_tool("C:/Git/bin/bash.exe")
         with mock.patch.object(bw.subprocess, "Popen", return_value=fake) as popen:
-            result = _win_tool().run({"command": "echo hi"}, _ctx())
+            result = tool.run({"command": "echo hi"}, _ctx())
         self.assertIsInstance(result, PendingToolResult)
         self.assertEqual(result.wait(), "hi\nExit code: 0")
         args = popen.call_args.args[0]
-        self.assertEqual(args[:2], _REAL_SHELL[1])
-        self.assertEqual(args[2], "echo hi")
+        self.assertEqual(args, ["C:/Git/bin/bash.exe", "-c", "echo hi"])
         kwargs = popen.call_args.kwargs
         self.assertIs(kwargs["stdin"], subprocess.DEVNULL)
         self.assertIs(kwargs["stdout"], subprocess.PIPE)
         self.assertIs(kwargs["stderr"], subprocess.STDOUT)
 
+    def test_missing_git_bash_reports_install_hint_without_spawning(self):
+        tool = _win_tool(None)  # no Git Bash resolved
+        with mock.patch.object(bw.subprocess, "Popen") as popen:
+            result = tool.run({"command": "echo hi"}, _ctx())
+        popen.assert_not_called()
+        self.assertIsInstance(result, str)
+        self.assertIn("Git Bash not found", result)
+        self.assertIn("PowerShell and cmd.exe are not supported", result)
+        self.assertIn("git-scm.com/download/win", result)
+
     def test_popen_oserror_reported(self):
         with mock.patch.object(bw.subprocess, "Popen", side_effect=OSError("no shell")):
-            result = _win_tool().run({"command": "echo hi"}, _ctx())
+            result = _win_tool("C:/Git/bin/bash.exe").run({"command": "echo hi"}, _ctx())
         self.assertIn("Error:", result)
 
+    @_NEEDS_BASH
     def test_nonzero_exit_code_reported(self):
         result = _win_tool().run({"command": "exit 3"}, _ctx())
         self.assertTrue(result.wait().endswith("Exit code: 3"))
@@ -479,10 +458,21 @@ class TestRegistrySelection(unittest.TestCase):
     def test_win32_selects_bashwin(self):
         from python_agent_harness.tools import default_registry
 
-        # find_shell, not which(): which() breaks under a faked sys.platform
+        # find_bash, not which(): which() breaks under a faked sys.platform
         with (
             mock.patch("python_agent_harness.tools.sys.platform", "win32"),
-            mock.patch.object(bw, "find_shell", return_value=("git bash", ["bash", "-c"])),
+            mock.patch.object(bw, "find_bash", return_value="C:/Git/bin/bash.exe"),
+        ):
+            reg = default_registry()
+        self.assertIsInstance(reg.get("Bash"), bw.BashWin)
+
+    def test_win32_without_git_bash_still_selects_bashwin(self):
+        """Missing Git Bash is a runtime error, not a silent tool swap."""
+        from python_agent_harness.tools import default_registry
+
+        with (
+            mock.patch("python_agent_harness.tools.sys.platform", "win32"),
+            mock.patch.object(bw, "find_bash", return_value=None),
         ):
             reg = default_registry()
         self.assertIsInstance(reg.get("Bash"), bw.BashWin)

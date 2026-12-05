@@ -7,12 +7,12 @@
       "agent.end":   [{"command": "notify-send 'agent done'"}]
     }
 
-Each command runs via ``/bin/sh -c`` (POSIX) or the best available shell
-(Git Bash > PowerShell > cmd, same chain as the Bash tool; Windows) in
-the project dir, gets the event as JSON on stdin and ``PAH_HOOK_EVENT``
-/ ``PAH_PROJECT_DIR`` in its env.
+Each command runs via ``/bin/sh -c`` (POSIX) or Git Bash (Windows, the
+only shell used there) in the project dir, gets the event as JSON on
+stdin and ``PAH_HOOK_EVENT`` / ``PAH_PROJECT_DIR`` in its env.
 Secret-looking env vars are removed (Bash tool's filter) unless listed in
-the hook's ``env_passthrough``.
+the hook's ``env_passthrough``.  Without Git for Windows, hooks cannot
+start (an error is logged).
 
 ===========  =====================================================
 tool.before  exit 2 blocks the call; stderr is the reason
@@ -228,12 +228,15 @@ def _run(
         return _Outcome(None, error=f"payload not serializable: {e}")
     tree: ProcessTree | None = None
     if sys.platform == "win32":
-        from ..tools.winproc import ProcessTree, find_shell, shell_args  # lazy: import cycle
+        from ..tools.winproc import GIT_BASH_REQUIRED, ProcessTree, shell_argv  # import cycle
 
+        argv = shell_argv(hook.command)  # pragma: no cover - Windows only
+        if argv is None:  # pragma: no cover - Windows, no Git Bash
+            return _Outcome(None, error=GIT_BASH_REQUIRED)
         # own console process group: a console Ctrl-C must not reach it
         try:
             proc = subprocess.Popen(
-                shell_args(find_shell(), hook.command),
+                argv,
                 cwd=cwd if os.path.isdir(cwd) else None,
                 env={**env, "PAH_HOOK_EVENT": hook.event, "PAH_PROJECT_DIR": cwd},
                 stdin=subprocess.PIPE,

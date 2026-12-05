@@ -381,12 +381,10 @@ class TestRegistrySelection(unittest.TestCase):
         from python_agent_harness.tools import bash_win as bw
         from python_agent_harness.tools import default_registry
 
-        # find_shell, not which(): which() breaks under a faked sys.platform
+        # find_bash, not which(): which() breaks under a faked sys.platform
         patches = [mock.patch("python_agent_harness.tools.sys.platform", platform)]
         if platform == "win32":
-            patches.append(
-                mock.patch.object(bw, "find_shell", return_value=("git bash", ["bash", "-c"]))
-            )
+            patches.append(mock.patch.object(bw, "find_bash", return_value="C:/Git/bin/bash.exe"))
         with contextlib.ExitStack() as stack:
             for p in patches:
                 stack.enter_context(p)

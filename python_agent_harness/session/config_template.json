@@ -68,7 +68,7 @@
     "command_paths": null
   },
   "hooks": {
-    "_comment": "Optional shell-command hooks (see README 'Hooks'). Events: tool.before, tool.after, agent.start, agent.end; each a list of {command, matcher?, timeout?, fail_closed?, env_passthrough?}. A command runs via /bin/sh -c in the project dir with the event as JSON on stdin. Exit 2 = tool.before: block the call (stderr = reason); tool.after: stderr is feedback appended to the result. agent.start: stdout (exit 0) is context for the turn. agent.end: notification. The payload is model-written (untrusted): never eval it. Secret-looking env vars are removed unless listed in env_passthrough. Keys starting with _ are ignored: copy entries from _examples to enable them.",
+    "_comment": "Optional shell-command hooks (see README 'Hooks'). Events: tool.before, tool.after, agent.start, agent.end; each a list of {command, matcher?, timeout?, fail_closed?, env_passthrough?}. A command runs via /bin/sh -c (or Git Bash on Windows, the only supported shell there) in the project dir with the event as JSON on stdin. Exit 2 = tool.before: block the call (stderr = reason); tool.after: stderr is feedback appended to the result. agent.start: stdout (exit 0) is context for the turn. agent.end: notification. The payload is model-written (untrusted): never eval it. Secret-looking env vars are removed unless listed in env_passthrough. Keys starting with _ are ignored: copy entries from _examples to enable them.",
     "_examples": {
       "tool.before": [
         {"matcher": "Bash", "command": "~/bin/pah-guard.sh", "timeout": 10, "fail_closed": true}

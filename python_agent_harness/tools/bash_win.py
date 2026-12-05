@@ -1,6 +1,9 @@
-"""Windows Bash tool: Git Bash > PowerShell > cmd.exe.  Same contract as
-the POSIX ``Bash``, but a reader thread replaces ``select`` and the tree
-is killed via ``winproc.ProcessTree``."""
+"""Windows Bash tool: Git Bash only (no PowerShell/cmd fallback).  Same
+contract as the POSIX ``Bash``, but a reader thread replaces ``select``
+and the tree is killed via ``winproc.ProcessTree``.
+
+Without Git for Windows the tool returns an install hint.
+"""
 
 from __future__ import annotations
 
@@ -25,27 +28,10 @@ from .bash import (
     scrubbed_env,
 )
 from .bash import Bash as _BashPosix
-from .winproc import OutputDecoder, ProcessTree, find_shell, shell_args
+from .winproc import GIT_BASH_REQUIRED, OutputDecoder, ProcessTree, find_bash
 
 _POLL_INTERVAL = 0.02  # seconds between cancel/exit checks
 _KILL_GRACE = 2.0  # seconds between CTRL_BREAK and the forced tree kill
-
-# appended to the instructions when Git Bash is unavailable
-_SHELL_NOTES = {
-    "PowerShell": (
-        "\n**Shell note:** Commands run in PowerShell, not bash. Unix "
-        "utilities (`grep`, `find`, `sed`, `awk`, `cat`) are NOT available — "
-        "use `Select-String`, `Get-ChildItem -Recurse`, `Get-Content` etc. "
-        "Chain with `;` (use `&&` only on PowerShell 7). Environment "
-        "variables are `$env:NAME`.\n"
-    ),
-    "cmd.exe": (
-        "\n**Shell note:** Commands run in cmd.exe, not bash. Unix "
-        "utilities (`grep`, `find`, `sed`, `awk`, `cat`) are NOT available — "
-        "use `findstr`, `dir /s /b`, `type` etc. Chain with `&&` or `&`. "
-        "Environment variables are `%NAME%`.\n"
-    ),
-}
 
 
 def _kill_tree_graceful(tree: ProcessTree, proc: subprocess.Popen) -> None:
@@ -164,17 +150,17 @@ def _collect(proc: subprocess.Popen, cancel: threading.Event | None) -> tuple[st
 
 
 class BashWin(_BashPosix):
-    """Bash tool for Windows: Git Bash > PowerShell > cmd.exe."""
+    """Bash tool for Windows: Git Bash (Git for Windows) only."""
 
     def __init__(self) -> None:
-        self._shell = find_shell()
+        self._bash = find_bash()
         self._apply_shell_note()
 
     def _apply_shell_note(self) -> None:
-        """(Re)build description/instructions for the current shell."""
-        label = self._shell[0]
+        """(Re)build description/instructions for the detected bash."""
+        shell = "Git Bash (not installed)" if self._bash is None else "Git Bash"
         self.description = (
-            f"Execute a shell command in {label}. Returns stdout followed by "
+            f"Execute a shell command in {shell}. Returns stdout followed by "
             "'Exit code: N' (N is the command's exit status). "
             + self._timeout_note
             + "A session cancel (Ctrl-C) kills the command and its child "
@@ -183,20 +169,26 @@ class BashWin(_BashPosix):
             "are removed from the command's environment."
         )
         self.instructions = _BashPosix.instructions
-        if label in _SHELL_NOTES:
-            self.instructions += _SHELL_NOTES[label]
+        if self._bash is None:
+            self.instructions += (
+                "\n**Shell note:** Git Bash was not found on this machine. "
+                "Install Git for Windows (https://git-scm.com/download/win); "
+                "commands cannot run until then.\n"
+            )
 
     def _execute(self, command: str, ctx: ToolContext) -> str | PendingToolResult:
         cancel = ctx.cancel_event
         if cancel is not None and cancel.is_set():
             return "Error: Bash command cancelled."
+        if self._bash is None:
+            return f"Error: {GIT_BASH_REQUIRED}"
         env = scrubbed_env(passthrough=_env_passthrough(ctx))
         # own process group: a console Ctrl-C must not reach the child;
         # getattr because the flag is Windows-only
         creationflags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
         try:
             proc = subprocess.Popen(
-                shell_args(self._shell, command),
+                [self._bash, "-c", command],
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,

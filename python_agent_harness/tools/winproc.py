@@ -1,9 +1,13 @@
-"""Windows helpers: shell detection/quoting, process-tree kill, output
-decoding.  Degrade to no-ops off Windows."""
+"""Windows helpers: Git Bash detection, process-tree kill, output
+decoding.  Degrade to no-ops off Windows.
+
+Git Bash is the only shell used on Windows; PowerShell and cmd.exe are
+not supported.  ``find_bash`` returns None when Git for Windows is
+missing, and callers report ``GIT_BASH_REQUIRED``.
+"""
 
 from __future__ import annotations
 
-import base64
 import codecs
 import contextlib
 import os
@@ -14,6 +18,14 @@ import sys
 from pathlib import PureWindowsPath
 
 _IS_WIN = sys.platform == "win32"
+
+# Message when no Git Bash is available where one is required.
+GIT_BASH_REQUIRED = (
+    "Git Bash not found. On Windows commands run in Git Bash only "
+    "(PowerShell and cmd.exe are not supported). Install Git for Windows "
+    "(https://git-scm.com/download/win) and make sure bash.exe is reachable "
+    "(next to git.exe on PATH, or in the standard install location)."
+)
 
 if sys.platform == "win32":  # pragma: no cover - Windows only
     import ctypes
@@ -71,29 +83,18 @@ def _git_bash() -> str | None:
     return None
 
 
-def find_shell() -> tuple[str, list[str]]:
-    """(label, argv prefix): Git Bash > pwsh > powershell > cmd.exe."""
-    bash = _git_bash() if _IS_WIN else shutil.which("bash")
-    if bash:
-        return "git bash", [bash, "-c"]
-    pwsh = shutil.which("pwsh") or shutil.which("powershell")
-    if pwsh:
-        return "PowerShell", [pwsh, "-NoProfile", "-NonInteractive", "-EncodedCommand"]
-    if _IS_WIN:
-        return "cmd.exe", [os.environ.get("COMSPEC") or "cmd.exe", "/d", "/s", "/c"]
-    return "sh", ["/bin/sh", "-c"]
+def find_bash() -> str | None:
+    """bash.exe to run commands with, or None.
+
+    Windows: Git Bash only.  POSIX: ``bash``, else ``sh``."""
+    bash = _git_bash() if _IS_WIN else shutil.which("bash") or shutil.which("sh")
+    return bash or None
 
 
-def shell_args(shell: tuple[str, list[str]], command: str) -> str | list[str]:
-    """Popen args running COMMAND in SHELL -- each shell needs its own
-    quoting (cmd.exe strips only the outer quotes; PowerShell gets
-    base64 UTF-16LE)."""
-    label, prefix = shell
-    if label == "cmd.exe":
-        return subprocess.list2cmdline(prefix) + f' "{command}"'
-    if label == "PowerShell":
-        return [*prefix, base64.b64encode(command.encode("utf-16-le")).decode("ascii")]
-    return [*prefix, command]
+def shell_argv(command: str) -> list[str] | None:
+    """Popen argv running COMMAND in bash, or None if bash is missing."""
+    bash = find_bash()
+    return None if bash is None else [bash, "-c", command]
 
 
 # ---------------------------------------------------------------------------

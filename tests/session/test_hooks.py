@@ -210,6 +210,30 @@ class TestBeforeTool(HookTestCase):
         assert reason is not None
         self.assertIn("timed out after 0.2s", reason)
 
+    @unittest.skipUnless(sys.platform == "win32", "Git Bash is the Windows-only shell")
+    def test_windows_without_git_bash_fails_instead_of_falling_back(self):
+        """The hook cannot start (logged; fail_closed then blocks)."""
+        from python_agent_harness.tools import winproc
+
+        with mock.patch.object(winproc, "shell_argv", return_value=None):
+            r = self.one("tool.before", "exit 0", fail_closed=True)
+            reason = self.before(r)
+        assert reason is not None
+        self.assertIn("Git Bash not found", reason)
+        self.assertTrue(reason.endswith("(fail_closed)"))
+        self.assertIn("hook `exit 0` failed: Git Bash not found", self.logged[0])
+
+    @unittest.skipUnless(sys.platform == "win32", "Git Bash is the Windows-only shell")
+    def test_windows_runs_hooks_in_git_bash(self):
+        from python_agent_harness.tools import winproc
+
+        argv = winproc.shell_argv("echo hi")
+        if argv is None:
+            self.skipTest("no Git Bash on this host")
+        self.assertEqual(argv[1:], ["-c", "echo hi"])
+        self.assertFalse(winproc._is_wsl_launcher(argv[0]))
+        self.assertIsNone(self.before(self.one("tool.before", "exit 0")))
+
     def test_matcher_full_match(self):
         ran = self.path("ran")
         r = self.one("tool.before", f'touch "{ran}"; exit 2', matcher="Edit|Write")
