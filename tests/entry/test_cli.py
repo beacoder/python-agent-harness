@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import os
 import sys
 import tempfile
@@ -635,6 +636,105 @@ class TestServeBudgetResolution(unittest.TestCase):
         out = buf.getvalue()
         self.assertIn("warning: paths.skill_path is no longer supported", out)
         self.assertNotIn("paths.agent_path ", out)  # null legacy key: no effect, no warning
+
+    def _config_output(self, argv, real):
+        from contextlib import redirect_stdout
+
+        args = cli.build_parser().parse_args(argv)
+        buf = io.StringIO()
+        with (
+            mock.patch.object(cli, "store_redirected_path", return_value=real) as srp,
+            redirect_stdout(buf),
+        ):
+            rc = cli.cmd_config(args)
+        return rc, buf.getvalue(), srp
+
+    def test_config_prints_store_python_location(self):
+        real = Path("C:/Users/u/AppData/Local/Packages/PSF.Python/LocalCache/Roaming/c.json")
+        with tempfile.TemporaryDirectory() as d:
+            p = str(Path(d) / "config.json")
+            for argv in (["config", "--init", "--path", p], ["config", "--init", "--path", p]):
+                rc, out, srp = self._config_output(argv, real)  # write, then already-exists
+                self.assertIn(f"Microsoft Store Python: Windows stores this file at {real}", out)
+                srp.assert_called_once_with(Path(p))
+            self.assertEqual(rc, 1)
+            _, out, _ = self._config_output(["config", "--path", p], real)
+            self.assertIn(f"Windows stores this file at {real}", out)
+
+    def test_config_no_store_note_for_regular_python(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = str(Path(d) / "config.json")
+            for argv in (["config", "--init", "--path", p], ["config", "--path", p]):
+                rc, out, _ = self._config_output(argv, None)
+                self.assertEqual(rc, 0)
+                self.assertNotIn("Microsoft Store", out)
+
+
+class TestUtf8Stdio(unittest.TestCase):
+    """_utf8_stdio(): Windows pipes get UTF-8, everything else is untouched."""
+
+    @staticmethod
+    def _pipe(encoding: str, errors: str = "strict") -> io.TextIOWrapper:
+        return io.TextIOWrapper(io.BytesIO(), encoding=encoding, errors=errors)
+
+    def _streams(self, encoding: str):
+        return (
+            self._pipe(encoding),
+            self._pipe(encoding),
+            self._pipe(encoding, errors="backslashreplace"),
+        )
+
+    def _run(self, platform: str, streams) -> None:
+        stdin, stdout, stderr = streams
+        with (
+            mock.patch.object(sys, "platform", platform),
+            mock.patch.object(sys, "stdin", stdin),
+            mock.patch.object(sys, "stdout", stdout),
+            mock.patch.object(sys, "stderr", stderr),
+        ):
+            cli._utf8_stdio()
+
+    def test_windows_pipe_switched_to_utf8_keeping_error_handler(self):
+        streams = self._streams("cp1252")
+        self._run("win32", streams)
+        self.assertEqual([s.encoding for s in streams], ["utf-8"] * 3)
+        self.assertEqual([s.errors for s in streams], ["strict", "strict", "backslashreplace"])
+        stdout = streams[1]
+        stdout.write("✓ 日本 →\n")  # raised UnicodeEncodeError under cp1252
+        stdout.flush()
+        raw = stdout.buffer
+        assert isinstance(raw, io.BytesIO)
+        self.assertEqual(raw.getvalue(), "✓ 日本 →\n".encode())
+
+    def test_posix_streams_untouched(self):
+        for platform in ("linux", "darwin"):
+            with self.subTest(platform=platform):
+                streams = self._streams("latin-1")
+                self._run(platform, streams)
+                self.assertEqual([s.encoding for s in streams], ["latin-1"] * 3)
+
+    def test_windows_utf8_stream_not_reconfigured(self):
+        stream = mock.Mock(encoding="UTF-8")
+        self._run("win32", (stream, stream, stream))
+        stream.reconfigure.assert_not_called()
+
+    def test_windows_tolerates_missing_or_replaced_streams(self):
+        # pythonw has None streams; test harnesses substitute StringIO
+        self._run("win32", (None, io.StringIO(), io.StringIO()))
+
+    def test_windows_reconfigure_failure_is_ignored(self):
+        stream = mock.Mock(encoding="cp1252", errors="strict")
+        stream.reconfigure.side_effect = io.UnsupportedOperation
+        self._run("win32", (stream, stream, stream))
+        self.assertEqual(stream.reconfigure.call_count, 3)
+
+    def test_main_applies_it_before_dispatch(self):
+        with (
+            mock.patch.object(cli, "_utf8_stdio") as utf8,
+            mock.patch.object(cli, "cmd_config", return_value=0),
+        ):
+            self.assertEqual(cli.main(["config"]), 0)
+        utf8.assert_called_once_with()
 
 
 if __name__ == "__main__":

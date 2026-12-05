@@ -19,10 +19,11 @@ from the OS config directory; see `config --init`.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import os
 import sys
 
-from ..io.paths import msys_to_native
+from ..io.paths import msys_to_native, store_redirected_path
 from ..llm.client import Client
 from ..prompts import RESERVED_AGENT_NAME
 from ..session import config
@@ -271,6 +272,13 @@ def cmd_serve(args: argparse.Namespace) -> int:
         session.close()
 
 
+def _print_store_location(path: os.PathLike[str]) -> None:
+    """Point a Microsoft Store Python user at the file Explorer can open."""
+    real = store_redirected_path(path)
+    if real is not None:
+        print(f"  (Microsoft Store Python: Windows stores this file at {real})")
+
+
 def cmd_config(args: argparse.Namespace) -> int:
     path = config._config_path(args.path or getattr(args, "config", None))
     if args.init:
@@ -285,16 +293,19 @@ def cmd_config(args: argparse.Namespace) -> int:
             fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         except FileExistsError:
             print(f"config already exists: {path} (delete it first to overwrite)")
+            _print_store_location(path)
             return 1
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             f.write(template)
         print(f"wrote config template: {path}")
+        _print_store_location(path)
         return 0
     settings = config.load_llm_config(path)
     subagent_settings = config.load_subagent_llm_config(path, main=settings)
     paths = config.load_paths_config(path)
     mcp_config = config.load_mcp_config(path)
     print(f"config file: {path}")
+    _print_store_location(path)
     if not path.exists():
         print("(file does not exist yet — run `python-agent-harness config --init` to create it)")
     for key in ("base_url", "model"):
@@ -540,7 +551,29 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _utf8_stdio() -> None:
+    """Switch the std streams to UTF-8 on Windows.
+
+    A redirected stream there uses the ANSI code page (cp1252, ...), so
+    headless/serve -- which write JSON with ``ensure_ascii=False`` to a
+    pipe by design -- hit UnicodeEncodeError on the first non-cp1252
+    character.  A console stream is already UTF-8 and left alone, as
+    are POSIX platforms, so behaviour there is unchanged.
+    """
+    if sys.platform != "win32":
+        return
+    for stream in (sys.stdin, sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is None or (stream.encoding or "").lower() in ("utf-8", "utf8"):
+            continue
+        # keep each stream's error handler (stderr: backslashreplace);
+        # reconfigure would otherwise reset it to strict
+        with contextlib.suppress(ValueError, OSError):  # e.g. stdin already read
+            reconfigure(encoding="utf-8", errors=stream.errors)
+
+
 def main(argv: list[str] | None = None) -> int:
+    _utf8_stdio()
     parser = build_parser()
     args = parser.parse_args(argv)
     if args.command in (None, "run"):
