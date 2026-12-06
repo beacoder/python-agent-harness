@@ -138,6 +138,7 @@ All LLM settings live in `~/.config/python-agent-harness/config.json` (`C:\Users
     "agent_paths": "~/.config/python-agent-harness/agents",
     "command_paths": ["~/.config/python-agent-harness/commands", "~/shared/commands"]
   },
+  "default_agent": "personal-assistant",
   "mcp": {
     "servers": {
       "example": {
