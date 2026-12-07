@@ -9,6 +9,12 @@ from pathlib import Path, PureWindowsPath
 
 _IS_WIN = sys.platform == "win32"
 
+
+def is_windows() -> bool:
+    """Whether Windows path rules apply (call-time, so patchable in tests)."""
+    return _IS_WIN
+
+
 _MSYS_DRIVE_RE = re.compile(r"^/([A-Za-z])(?=/|$)")
 
 
@@ -19,8 +25,33 @@ def msys_to_native(path: str) -> str:
     m = _MSYS_DRIVE_RE.match(path)
     if not m:
         return path
-    # "C:" alone is drive-RELATIVE on Windows; the root needs the slash
+    # "C:" alone is drive-relative; the root needs the slash.
     return f"{m.group(1).upper()}:{path[m.end() :] or '/'}"
+
+
+# JSON already interpreted single-backslash escapes ("\t"->TAB, etc.).
+# In a *path* those control chars are never intended; map them back.
+# Only path-valued args are repaired -- file content may have real tabs.
+_CTRL_TO_ESCAPE = {
+    "\b": "b",
+    "\t": "t",
+    "\n": "n",
+    "\f": "f",
+    "\r": "r",
+}
+
+
+def repair_path_escapes(path: str) -> str:
+    """Restore control chars in a path back to their backslash escapes.
+
+    ``"C:\\temp"`` (one backslash) parses to ``C:<TAB>emp``; this restores
+    ``C:\\temp``.  Windows only: POSIX filenames may legally contain tabs.
+    """
+    if not _IS_WIN:
+        return path
+    if not any(c in path for c in _CTRL_TO_ESCAPE):
+        return path
+    return "".join("\\" + _CTRL_TO_ESCAPE[c] if c in _CTRL_TO_ESCAPE else c for c in path)
 
 
 def _package_family_name() -> str | None:  # pragma: no cover - Windows only

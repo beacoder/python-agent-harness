@@ -11,10 +11,12 @@ subclass or test overrides of those methods keep working.
 from __future__ import annotations
 
 import json
+import re
 import time
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
+from ..io.paths import is_windows, repair_path_escapes
 from ..session import config
 from ..tools.base import PendingToolResult
 from .models import Message, ToolCall
@@ -22,6 +24,36 @@ from .models import Message, ToolCall
 NIL_RESULT_PLACEHOLDER = (
     "Error: tool produced no result (it may have been interrupted or failed to return)."
 )
+
+# A lone backslash in JSON (from an unescaped Windows path like "C:\Users").
+# "\u" is only valid with 4 hex digits, so "C:\users" is a lone backslash too.
+_LONE_BACKSLASH_RE = re.compile(r'(?<!\\)\\(?!["\\/bfnrt]|u[0-9a-fA-F]{4})')
+
+# Path-valued args that may need escape repair (content keys excluded).
+_PATH_ARGS = frozenset({"path", "file_path", "filename", "dir_path", "cwd"})
+
+
+def _loads_lenient(raw: str) -> Any:
+    """``json.loads``, retrying with lone backslashes escaped (Windows only)."""
+    try:
+        return json.loads(raw)
+    except json.JSONDecodeError as e:
+        if "escape" not in e.msg or not is_windows():
+            raise
+        return json.loads(_LONE_BACKSLASH_RE.sub(lambda _: "\\\\", raw))
+
+
+def _normalize_args(args: dict) -> dict:
+    """Restore backslashes eaten by JSON escaping in path args.  No-op off Windows."""
+    if not is_windows():
+        return args
+    args = dict(args)
+    for key in _PATH_ARGS & args.keys():
+        value = args[key]
+        if isinstance(value, str):
+            args[key] = repair_path_escapes(value)
+    return args
+
 
 # Upper bound on threads spawned for a parallel readonly round: the
 # round size is driven by model output (one response can emit dozens of
@@ -57,7 +89,7 @@ class ToolRunner:
         args = call.arguments
         if isinstance(args, str):
             try:
-                args = json.loads(args)
+                args = _loads_lenient(args)
             except json.JSONDecodeError as e:
                 # Do NOT fall back to {}: the required-argument check
                 # below would then report "missing required argument(s)"
@@ -70,8 +102,7 @@ class ToolRunner:
                     "file), the response was probably truncated by the output token "
                     "limit: split the change into smaller calls."
                 )
-        if not isinstance(args, dict):
-            args = {}
+        args = {} if not isinstance(args, dict) else _normalize_args(args)
         tool = loop.session.registry.get(call.name)
         if tool is not None:
             required = tool.parameters.get("required", [])

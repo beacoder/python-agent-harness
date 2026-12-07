@@ -4,6 +4,7 @@ host-independent (real temp dirs, mocked git/patch backends)."""
 from __future__ import annotations
 
 import contextlib
+import json
 import os
 import sys
 import tempfile
@@ -425,6 +426,137 @@ class TestRegistrySelection(unittest.TestCase):
         self.assertNotIsInstance(reg.get("Glob"), GlobWin)
         self.assertIsInstance(reg.get("Grep"), GrepMac)
         self.assertNotIsInstance(reg.get("Grep"), GrepWin)
+
+
+class TestWindowsPathArgRepair(unittest.TestCase):
+    """A model writing a Windows path with single backslashes used to lose
+    the call entirely ("Invalid \\escape") or, worse, have the path silently
+    corrupted ("C:\\temp" -> "C:<TAB>emp").  Both are repaired before the
+    tool runs; file *content* must never be touched.
+
+    The repairs are Windows-gated, so these tests force the platform rather
+    than depending on the host they run on."""
+
+    def setUp(self):
+        from python_agent_harness.core import tool_runner
+        from python_agent_harness.io import paths
+
+        patcher = mock.patch.object(tool_runner, "is_windows", return_value=True)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        patcher = mock.patch.object(paths, "_IS_WIN", True)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_lone_backslashes_are_escaped_and_parsed(self):
+        from python_agent_harness.core.tool_runner import _loads_lenient
+
+        raw = '{"file_path": "C:' + "\\" + "Users" + "\\" + "me" + "\\" + 'a.txt"}'
+        with self.assertRaises(json.JSONDecodeError):
+            json.loads(raw)  # the failure being fixed
+        self.assertEqual(_loads_lenient(raw), {"file_path": "C:\\Users\\me\\a.txt"})
+
+    def test_valid_escapes_are_left_alone(self):
+        from python_agent_harness.core.tool_runner import _loads_lenient
+
+        raw = '{"content": "a\\nb\\tc", "file_path": "C:\\\\x\\\\y.txt"}'
+        self.assertEqual(_loads_lenient(raw), json.loads(raw))
+
+    def test_other_malformed_json_still_raises(self):
+        from python_agent_harness.core.tool_runner import _loads_lenient
+
+        with self.assertRaises(json.JSONDecodeError):
+            _loads_lenient('{"file_path": "unterminated')
+
+    def test_control_chars_in_path_are_restored(self):
+        from python_agent_harness.io.paths import repair_path_escapes
+
+        for seg in ("temp", "build", "new", "report", "foo"):
+            with self.subTest(seg=seg):
+                corrupted = json.loads('{"p": "C:' + "\\" + seg + '"}')["p"]
+                self.assertNotEqual(corrupted, "C:\\" + seg)  # really corrupted
+                self.assertEqual(repair_path_escapes(corrupted), "C:\\" + seg)
+
+    def test_clean_path_is_unchanged(self):
+        from python_agent_harness.io.paths import repair_path_escapes
+
+        for path in ("C:/Users/me/a.txt", "C:\\Users\\me\\a.txt", "/tmp/a.txt", "a.txt"):
+            with self.subTest(path=path):
+                self.assertEqual(repair_path_escapes(path), path)
+
+    def test_content_with_tabs_and_newlines_is_not_repaired(self):
+        from python_agent_harness.core.tool_runner import _normalize_args
+
+        args = _normalize_args({"path": ".", "filename": "a.py", "content": "x\t=\n1"})
+        self.assertEqual(args["content"], "x\t=\n1")
+
+
+class TestPosixBehaviourUnchanged(unittest.TestCase):
+    """The Windows repairs must be inert off Windows: a POSIX filename may
+    legally contain a tab or newline, and a lone backslash is a real
+    character, so neither may be rewritten."""
+
+    def test_repair_is_a_noop_off_windows(self):
+        from python_agent_harness.io import paths
+
+        with mock.patch.object(paths, "_IS_WIN", False):
+            for path in ("/tmp/a\tb.txt", "/tmp/a\nb.txt", "/tmp/a\\b.txt", "C:\\temp"):
+                with self.subTest(path=path):
+                    self.assertEqual(paths.repair_path_escapes(path), path)
+
+    def test_lenient_parse_does_not_second_guess_off_windows(self):
+        from python_agent_harness.core import tool_runner
+
+        raw = '{"file_path": "C:' + "\\" + 'Users"}'
+        with (
+            mock.patch.object(tool_runner, "is_windows", return_value=False),
+            self.assertRaises(json.JSONDecodeError),
+        ):
+            tool_runner._loads_lenient(raw)
+
+    def test_lenient_parse_repairs_on_windows(self):
+        from python_agent_harness.core import tool_runner
+
+        raw = '{"file_path": "C:' + "\\" + 'Users"}'
+        with mock.patch.object(tool_runner, "is_windows", return_value=True):
+            self.assertEqual(tool_runner._loads_lenient(raw), {"file_path": "C:\\Users"})
+
+    def test_arg_normalization_is_a_noop_off_windows(self):
+        from python_agent_harness.core import tool_runner
+
+        cases = [
+            ("Read", {"file_path": "a.txt"}),
+            ("Edit", {"path": "a.txt", "old_str": "x", "new_str": "y"}),
+            ("Write", {"path": "d", "filename": "a.txt", "content": "x"}),
+        ]
+        with mock.patch.object(tool_runner, "is_windows", return_value=False):
+            for name, args in cases:
+                with self.subTest(name=name, args=args):
+                    self.assertEqual(tool_runner._normalize_args(args), args)
+
+
+class TestLenientParseEdgeCases(unittest.TestCase):
+    """Regressions found in review: "\\u" is only an escape with 4 hex digits."""
+
+    def setUp(self):
+        from python_agent_harness.core import tool_runner
+
+        patcher = mock.patch.object(tool_runner, "is_windows", return_value=True)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.runner = tool_runner
+
+    def test_lowercase_u_segments_are_repaired(self):
+        """C:\\users and C:\\update are lone backslashes, not unicode escapes."""
+        for seg in ("users", "update", "Users", "OAM", "data"):
+            with self.subTest(seg=seg):
+                raw = '{"file_path": "C:' + "\\" + seg + "\\" + 'a.txt"}'
+                got = self.runner._loads_lenient(raw)["file_path"]
+                self.assertEqual(got, "C:\\" + seg + "\\a.txt")
+
+    def test_real_unicode_escape_is_preserved(self):
+        raw = '{"file_path": "caf' + "\\" + 'u00e9.txt"}'
+        self.assertEqual(self.runner._loads_lenient(raw)["file_path"], "caf\u00e9.txt")
 
 
 if __name__ == "__main__":
