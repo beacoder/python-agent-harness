@@ -162,15 +162,18 @@ class TestTuiDump(unittest.TestCase):
     def test_dump_reports_time_spent(self):
         """After the last response, the total time spent on the run is
         reported, mirroring the per-tool elapsed on tool results."""
-        import time as _time
+        from unittest.mock import patch
+
+        from python_agent_harness.tui import render as _render
 
         tui, buf = make_tui()
         tui.session.last_messages = [
             Message(role="user", content="question"),
             Message(role="assistant", content="answer"),
         ]
-        tui._run_start = _time.time() - 6.8
-        tui._dump_conversation()
+        tui._run_start = 100.0
+        with patch.object(_render.time, "time", return_value=106.8):
+            tui._dump_conversation()
         out = buf.getvalue()
         self.assertIn("✓ time spent (6.8s):", out)
 
