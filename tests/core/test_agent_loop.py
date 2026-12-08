@@ -252,8 +252,9 @@ class TestAgentLoop(unittest.TestCase):
             self.assertEqual(by_id["b2"], "file content")
             bash_start, bash_done = spans["b1"]
             sync_start, sync_done = spans["b2"]
-            # the sync tool ran INSIDE the Bash's lifetime
-            self.assertLess(bash_start, sync_start)
+            # sync tool ran inside Bash's lifetime (<=: Windows timer
+            # resolution ~15ms can make near-simultaneous starts equal)
+            self.assertLessEqual(bash_start, sync_start)
             self.assertLess(sync_done, bash_done)
             # round cost ~the Bash duration, not Bash + sync
             self.assertLess(elapsed, (bash_done - bash_start) + _ROUND_SLACK)
