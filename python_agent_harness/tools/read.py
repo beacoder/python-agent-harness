@@ -29,7 +29,6 @@ class Read(Tool):
 **When NOT to use `Read`:**
 - Searching for files by name → use `Glob`
 - Searching file contents across multiple files → use `Grep`
-- You want to use shell commands like cat → use `Read` instead
 
 **How to use `Read`:**
 - Omitting `start_line`/`end_line` reads the whole file (files over {READ_SIZE_LIMIT // 1024} KB require a line range)
