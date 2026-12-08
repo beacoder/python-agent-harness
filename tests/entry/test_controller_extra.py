@@ -31,6 +31,7 @@ class FakeSession:
         self.model_profiles: dict = {}
         self.client = mock.Mock()
         self.model = "test-model"
+        self.supports_image_input = False
         self.system_prompt = "you are a fake session"
         self.store = mock.Mock()
 
@@ -54,7 +55,7 @@ class TestSubmitWithoutContent(unittest.TestCase):
         ctrl = Controller(FakeSession())
         err = AttachmentError("missing.txt", "file not found: missing.txt")
         with mock.patch(
-            "python_agent_harness.entry.controller.parse_at_references",
+            "python_agent_harness.entry.message_builder.parse_at_references",
             return_value=("", [], [err]),
         ):
             handle = ctrl.submit("@missing.txt")

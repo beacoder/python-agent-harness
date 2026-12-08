@@ -23,12 +23,13 @@ from dataclasses import dataclass
 from typing import Any
 
 from ..core.agent import run_agent_loop
-from ..core.models import ImagePart, Message, TextPart, api_safe
-from ..io.attachments import AttachmentError, parse_at_references
+from ..core.models import Message, api_safe
+from ..io.attachments import AttachmentError
 from ..io.text_filter import strip_final_check
 from ..session import config
 from ..session.hooks import RunStatus
 from ..session.session import Session
+from .message_builder import UserMessageBuilder
 from .view import View
 
 
@@ -353,51 +354,19 @@ class Controller:
     ) -> tuple[Message | None, str, list[AttachmentError], list[str]]:
         """Build the user message for a run from raw input.
 
-        Returns ``(user_msg, display_text, errors, warnings)``;
-        ``user_msg`` is None when the input was only failed ``@file``
-        references with nothing else to send.
+        Thin adapter over ``UserMessageBuilder``: ``submit`` destructures
+        the result into the ``RunHandle`` fields, so the tuple shape is
+        kept locally while the construction logic itself (attachment
+        parsing, multimodal part assembly, image warnings) lives in
+        ``message_builder.py`` where it is testable without a session.
         """
-        if isinstance(text, Message):
-            cleaned_text = text.text()
-            has_images = isinstance(text.content, list) and any(
-                isinstance(p, ImagePart) for p in text.content
-            )
-            warnings = self._image_warnings(has_images)
-            return text, cleaned_text.strip() or "(attachment)", [], warnings
-        cleaned_text, attachments, errors = parse_at_references(text, str(self.project_dir))
-        if errors and not attachments and not cleaned_text.strip():
-            return None, "", errors, []
-        if attachments:
-            parts: list[Any] = []
-            if cleaned_text.strip():
-                parts.append(TextPart(text=cleaned_text))
-            for att in attachments:
-                parts.append(att.part)
-            user_msg = Message(role="user", content=parts)
-            display_text = (
-                cleaned_text.strip()
-                or f"({len(attachments)} image attachment{'s' if len(attachments) != 1 else ''})"
-            )
-            has_images = any(isinstance(a.part, ImagePart) for a in attachments)
-        else:
-            user_msg = Message(role="user", content=cleaned_text)
-            display_text = cleaned_text
-            has_images = False
-        return user_msg, display_text, errors, self._image_warnings(has_images)
-
-    def _image_warnings(self, has_images: bool) -> list[str]:
-        """Warnings when the active model cannot see attached images.
-
-        The attachment will be silently stripped before the request is
-        sent (see Client._payload), so the user should know the image
-        never reaches the model.
-        """
-        if has_images and not self.supports_image_input:
-            return [
-                f"model {self.model} does not support image input — "
-                "image attachment(s) will be ignored"
-            ]
-        return []
+        builder = UserMessageBuilder(
+            project_dir=str(self.project_dir),
+            model=self.model,
+            supports_image_input=self.supports_image_input,
+        )
+        built = builder.build(text)
+        return built.message, built.display_text, built.errors, built.warnings
 
     def _run_worker(
         self,
