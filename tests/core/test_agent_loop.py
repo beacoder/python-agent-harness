@@ -18,7 +18,7 @@ from python_agent_harness.core.models import Message, ToolCall, Usage
 from python_agent_harness.core.planmode import PlanMode
 from python_agent_harness.session import config
 from python_agent_harness.session.session import Session
-from python_agent_harness.tools import default_registry
+from python_agent_harness.tools import PendingToolResult, default_registry
 from tests.support import (
     plan_cleanup,  # noqa: F401,E402  (side-effect: auto-remove /tmp plan dirs)
     session_sandbox,  # noqa: F401,E402  (side-effect: redirect SESSION_DIR)
@@ -32,6 +32,41 @@ from tests.support.agent_test_utils import (  # noqa: E402,F401
     StaggeredSession,
     agent_call,
 )
+
+_ROUND_SLACK = 0.15
+
+
+def _timed_real_execute(session, spans, sync_delay=0.0):
+    """Wrap ``session.execute_tool`` to record each call's lifetime in
+    SPANS (call id -> (start, done)).  Wrapping ``PendingToolResult.wait``
+    (not ``execute_tool``) captures the subprocess's real duration — the
+    handle returns at spawn time.  ``sync_delay`` slows non-Bash tools so
+    overlap is observable (a real Read is too fast to distinguish
+    overlapped from serialized)."""
+
+    def execute(name, args, call_id=None):
+        start = time.monotonic()
+        if name != "Bash":
+            time.sleep(sync_delay)
+            try:
+                return Session.execute_tool(session, name, args, call_id=call_id)
+            finally:
+                spans[call_id] = (start, time.monotonic())
+        pending = Session.execute_tool(session, name, args, call_id=call_id)
+        if not isinstance(pending, PendingToolResult):
+            spans[call_id] = (start, time.monotonic())
+            return pending
+        wait = pending.wait
+
+        def timed_wait():
+            out = wait()
+            spans[call_id] = (start, time.monotonic())
+            return out
+
+        pending.wait = timed_wait
+        return pending
+
+    return execute
 
 
 class TestAgentLoop(unittest.TestCase):
@@ -185,20 +220,18 @@ class TestAgentLoop(unittest.TestCase):
         )
 
     def test_async_bash_overlaps_with_sequential_sync_tools(self):
-        """Bash is async (gptel `:async t`): a real Bash call is
-        dispatched and runs in the background while the following sync
-        tool executes inline, so the round finishes in ~the Bash
-        duration, not the sum."""
+        """Bash is async: a real Bash call runs in the background while
+        the following sync tool executes inline, so the round finishes in
+        ~the Bash duration, not the sum.  Bounds are measured against the
+        Bash call's own lifetime — Git Bash startup makes ``sleep 0.5``
+        cost ~0.8s on Windows, so a hard-coded wall clock flakes."""
         with tempfile.TemporaryDirectory(prefix="pah-bash-") as tmpdir:
             with open(os.path.join(tmpdir, "x.txt"), "w") as f:
                 f.write("file content\n")
             session = RecordingSession(project_dir=tmpdir)
             session.tools_enabled = False
-
-            def real_execute(name, args, call_id=None):
-                return Session.execute_tool(session, name, args, call_id=call_id)
-
-            session.execute_tool = real_execute
+            spans: dict[str, tuple[float, float]] = {}
+            session.execute_tool = _timed_real_execute(session, spans, sync_delay=0.2)
             loop = AgentLoop(session, messages=[Message(role="user", content="run")])
             calls = [
                 ToolCall(
@@ -217,9 +250,13 @@ class TestAgentLoop(unittest.TestCase):
             by_id = {m.tool_call_id: m.text().strip() for m in loop.messages if m.role == "tool"}
             self.assertEqual(by_id["b1"], "one\nExit code: 0")
             self.assertEqual(by_id["b2"], "file content")
-            # ~0.5s if the Bash ran in the background during the Read,
-            # ~0.6s+ if the Read waited for the Bash to finish
-            self.assertLess(elapsed, 0.9)
+            bash_start, bash_done = spans["b1"]
+            sync_start, sync_done = spans["b2"]
+            # the sync tool ran INSIDE the Bash's lifetime
+            self.assertLess(bash_start, sync_start)
+            self.assertLess(sync_done, bash_done)
+            # round cost ~the Bash duration, not Bash + sync
+            self.assertLess(elapsed, (bash_done - bash_start) + _ROUND_SLACK)
             self.assertEqual(
                 [m.tool_call_id for m in loop.messages if m.role == "tool"],
                 ["b1", "b2"],
@@ -591,17 +628,15 @@ class TestAgentLoop(unittest.TestCase):
         )
 
     def test_real_bash_commands_run_concurrently(self):
-        """Two REAL Bash invocations in one round complete in ~one sleep
-        duration, not two: async tools are dispatched and overlap
-        (gptel `:async t` behavior)."""
+        """Two REAL Bash invocations complete in ~one sleep duration, not
+        two: async tools overlap.  Bounds are measured against each call's
+        own lifetime — Git Bash startup makes ``sleep 0.5`` cost ~0.8s on
+        Windows, so a hard-coded wall clock flakes."""
         with tempfile.TemporaryDirectory(prefix="pah-bash-") as tmpdir:
             session = RecordingSession(project_dir=tmpdir)
             session.tools_enabled = False
-
-            def real_execute(name, args, call_id=None):
-                return Session.execute_tool(session, name, args, call_id=call_id)
-
-            session.execute_tool = real_execute
+            spans: dict[str, tuple[float, float]] = {}
+            session.execute_tool = _timed_real_execute(session, spans)
             loop = AgentLoop(session, messages=[Message(role="user", content="run")])
             calls = [
                 ToolCall(
@@ -618,8 +653,12 @@ class TestAgentLoop(unittest.TestCase):
             by_id = {m.tool_call_id: m.text().strip() for m in loop.messages if m.role == "tool"}
             self.assertEqual(by_id["b1"], "one\nExit code: 0")
             self.assertEqual(by_id["b2"], "two\nExit code: 0")
-            # ~0.5s if the subprocesses ran concurrently, ~1.0s if serialized
-            self.assertLess(elapsed, 0.9)
+            # both subprocesses were in flight simultaneously
+            self.assertLess(spans["b1"][0], spans["b2"][1])
+            self.assertLess(spans["b2"][0], spans["b1"][1])
+            # ~one duration if concurrent, ~two if serialized
+            slowest = max(done - began for began, done in spans.values())
+            self.assertLess(elapsed, slowest + _ROUND_SLACK)
 
     def test_nudge_redirect(self):
         session = RecordingSession()
