@@ -1067,6 +1067,7 @@ _LOCATION_ENV = (
     "HOME",
     "USERPROFILE",
     "PYTHON_AGENT_HARNESS_CONFIG",
+    "LLM_LOG_ENABLED",
 )
 
 
@@ -1268,6 +1269,52 @@ class TestPlatformReloadKeepsSessionDir(unittest.TestCase):
                 self.assertEqual(config.SESSION_DIR, Path(d))
             finally:
                 config.SESSION_DIR = before
+
+
+class TestLlmLogEnvToggle(unittest.TestCase):
+    """LLM_LOG_ENABLED env var enables the interaction log at import time.
+
+    LLM_LOG_ENABLED is a module constant read from the environment once,
+    so it is exercised by reloading ``config`` under a patched env — the
+    same pattern as the platform-location tests.
+    """
+
+    def _reload(self, env: dict[str, str]) -> bool:
+        """Return LLM_LOG_ENABLED as seen under ENV.
+
+        The value must be read inside the try: the finally block restores
+        the environment and reloads again, so the module state is already
+        reset by the time the caller would observe it.
+        """
+        saved = os.environ.get("LLM_LOG_ENABLED")
+        saved_session_dir = config.SESSION_DIR  # reload() resets it
+        if "LLM_LOG_ENABLED" in env:
+            os.environ["LLM_LOG_ENABLED"] = env["LLM_LOG_ENABLED"]
+        else:
+            os.environ.pop("LLM_LOG_ENABLED", None)
+        try:
+            importlib.reload(config)
+            return config.LLM_LOG_ENABLED
+        finally:
+            if saved is None:
+                os.environ.pop("LLM_LOG_ENABLED", None)
+            else:
+                os.environ["LLM_LOG_ENABLED"] = saved
+            importlib.reload(config)
+            config.SESSION_DIR = saved_session_dir  # keep the test sandbox
+
+    def test_unset_is_disabled(self):
+        self.assertIs(self._reload({}), False)
+
+    def test_truthy_values_enable(self):
+        for value in ("1", "true", "TRUE", "yes", "on", " True "):
+            with self.subTest(value=value):
+                self.assertIs(self._reload({"LLM_LOG_ENABLED": value}), True)
+
+    def test_falsy_values_disable(self):
+        for value in ("0", "false", "no", "off", ""):
+            with self.subTest(value=value):
+                self.assertIs(self._reload({"LLM_LOG_ENABLED": value}), False)
 
 
 if __name__ == "__main__":

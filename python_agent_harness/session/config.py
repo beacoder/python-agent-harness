@@ -103,7 +103,16 @@ AUTO_SAVE_MIN_INTERVAL = 2.0
 AUTO_SAVE_MIN_GROWTH_MSGS = 8
 
 # ---- LLM interaction logs ---------------------------------------------------
-LLM_LOG_ENABLED = False
+# Read at import time (like the OPENAI_* vars): the env var must be set
+# before the process starts.  LLM_LOG_DIR only redirects the file location,
+# so without this toggle it was dead code — the log could never be enabled
+# short of editing this file.
+LLM_LOG_ENABLED = os.environ.get("LLM_LOG_ENABLED", "").strip().lower() in (
+    "1",
+    "true",
+    "yes",
+    "on",
+)
 
 # ---- plan mode ---------------------------------------------------------------
 PLAN_FILE_NAME = "PLAN.md"

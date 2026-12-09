@@ -172,7 +172,7 @@ All LLM settings live in `~/.config/python-agent-harness/config.json` (`C:\Users
 - **`hooks`** — shell-command hooks; see [Hooks](#hooks).
 - **Precedence** — code defaults < config file < `OPENAI_*` env vars. Sub-agents also support `OPENAI_SUBAGENT_*` (`_BASE_URL`, `_API_KEY`, `_MODEL`).
 - **Custom config** — `--config PATH` or `PYTHON_AGENT_HARNESS_CONFIG` env var.
-- **LLM logging** — request/response bodies logged as JSON to `<temp>/python-agent-harness-<date>-<id>.json` (`/tmp` on Linux/macOS, `%TEMP%` on Windows). Set `LLM_LOG_DIR` to change. Path printed at startup.
+- **LLM logging** — disabled by default. Set `LLM_LOG_ENABLED=1` to log request/response bodies as JSON to `<temp>/python-agent-harness-<date>-<id>.json` (`/tmp` on Linux/macOS, `%TEMP%` on Windows); set `LLM_LOG_DIR` to change the directory. Path printed at startup.
 
 ### Hooks
 
@@ -215,7 +215,7 @@ Native Windows 10/11 is supported through **Git Bash**, so **[Git for Windows](h
 
 - **Shell** — the `Bash` tool and hooks run commands in **Git Bash** only. PowerShell and cmd.exe are not supported.
 - **Paths** — `/` and `\` are both accepted by the tools, `@file` attachments, and tab completion. MSYS-style drive paths (as printed by Git Bash) are translated: `/d/workspace` → `D:/workspace`.
-- **Config & sessions** — `C:\Users\<you>\AppData\Roaming\python-agent-harness\config.json` (`%APPDATA%`) and `C:\Users\<you>\AppData\Local\python-agent-harness\sessions\` (`%LOCALAPPDATA%`). `XDG_CONFIG_HOME` / `XDG_DATA_HOME` still take precedence. LLM request logs go to `%TEMP%` unless `LLM_LOG_DIR` is set.
+- **Config & sessions** — `C:\Users\<you>\AppData\Roaming\python-agent-harness\config.json` (`%APPDATA%`) and `C:\Users\<you>\AppData\Local\python-agent-harness\sessions\` (`%LOCALAPPDATA%`). `XDG_CONFIG_HOME` / `XDG_DATA_HOME` still take precedence. LLM request logs (off unless `LLM_LOG_ENABLED=1`) go to `%TEMP%` unless `LLM_LOG_DIR` is set.
 - **Tools** — Windows lacks GNU `patch` / `tree` / `grep` and POSIX `find`, so `Edit`, `Glob`, `Grep`, and `Bash` use native implementations: git-delegated where possible, pure Python otherwise.
 
 ## Development
