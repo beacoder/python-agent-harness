@@ -22,7 +22,7 @@ from ..core.token_estimator import TokenCalibrator
 from ..io.attachments import image_placeholder
 from ..io.diffrender import sanitize_for_display
 from ..io.persistence import SessionPersistence, escape_role_headers
-from ..llm.client import Client, LLMClient
+from ..llm.client import Client, LLMClient, model_family
 from ..mcp.config import MCPConfig
 from ..mcp.manager import MCPManager
 from ..prompts import RESERVED_AGENT_NAME, _tool_excluded, discover_agents, index_skills
@@ -1047,6 +1047,7 @@ class Session:
         # Effective settings: the main llm config resolved at session
         # start, overlaid with the profile's set (not None) keys; unset
         # keys fall back to the current session values.
+        previous_model = self.model
         merged = dict(self.llm_settings)
         current = {
             "base_url": self.client.base_url,
@@ -1094,6 +1095,10 @@ class Session:
         self.reasoning_replay = merged["reasoning_replay"]
         # the sub-agent inherits these unless subagent_llm overrode them
         self._apply_subagent_inheritance()
+        # earlier reasoning belongs to the previous model family: replay restarts
+        if model_family(self.model) != model_family(previous_model):
+            for m in self.last_messages:
+                m.reasoning = None
         return True, f"switched to {name} ({self.model})"
 
     def switch_agent(self, name: str) -> tuple[bool, str]:

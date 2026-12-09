@@ -52,6 +52,14 @@ class ReplayConfig(NamedTuple):
 
 _NO_REPLAY = ReplayConfig(False, "", {})
 
+_MODEL_FAMILIES = ("deepseek", "glm", "qwen")
+
+
+def model_family(model: str) -> str:
+    """Replay family: known providers by substring, else the exact name."""
+    name = model.lower()
+    return next((f for f in _MODEL_FAMILIES if f in name), name)
+
 
 @runtime_checkable
 class LLMClient(Protocol):
@@ -725,21 +733,19 @@ class Client:
     ) -> ReplayConfig:
         """Provider-specific reasoning-replay strategy for the payload.
 
-        DeepSeek: reasoning_content is only used when the request carries
-        ``tools``; without them echoing it would only cost tokens.
-
-        GLM (Z.ai "preserved thinking"): every prior turn's reasoning is
-        honored, but only with ``thinking.clear_thinking = false``.
+        Default (Qwen, ...): always echo ``reasoning_content``.
+        DeepSeek: only with ``tools`` (ignored otherwise, so pure cost).
+        GLM: always, plus ``thinking.clear_thinking = false``.
         """
         if not reasoning_replay:
             return _NO_REPLAY
-        model = self.model.lower()
-        if "deepseek" in model:
+        family = model_family(self.model)
+        if family == "deepseek":
             return ReplayConfig(bool(tools), "reasoning_content", {})
-        if "glm" in model:
+        if family == "glm":
             extra = {"thinking": {"type": "enabled", "clear_thinking": False}}
             return ReplayConfig(True, "reasoning_content", extra)
-        return _NO_REPLAY
+        return ReplayConfig(True, "reasoning_content", {})
 
     def replayed_reasoning(
         self,
@@ -749,8 +755,7 @@ class Client:
     ) -> tuple[str, dict[int, str]]:
         """(field name, {message index: reasoning}) the payload will echo.
 
-        Shared by ``_payload`` and the context-ratio estimator, so the
-        estimate counts exactly what is sent.
+        Shared with the context-ratio estimator so it counts what is sent.
         """
         rc = self._replay_config(reasoning_replay, tools)
         if not rc.should_replay:

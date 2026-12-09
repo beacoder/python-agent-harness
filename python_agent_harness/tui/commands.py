@@ -553,6 +553,9 @@ class CommandMixin:
         """
         success, msg = self._controller.switch_model(name)
         if success:
+            # history rows drop their reasoning markers
+            with self.lock:
+                self._history_dirty = True
             self._data_event.set()
         else:
             self.console.print(f"[red]{safe_markup(msg)}[/red]")

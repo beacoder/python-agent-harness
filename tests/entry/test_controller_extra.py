@@ -225,5 +225,32 @@ class ViewWiringTests(unittest.TestCase):
             self.assertIsNone(getattr(session, name))
 
 
+class TestControllerSwitchModel(unittest.TestCase):
+    def test_switch_drops_reasoning_from_next_run_history(self):
+        """The next run starts from conversation_history, so a family
+        switch clears its reasoning too; other switches leave it."""
+        session = mock.Mock()
+        session.model = "deepseek-chat"
+        ctrl = Controller(session)
+        msg = Message(role="assistant", content="answer", reasoning="old thinking")
+        ctrl.conversation_history = [Message(role="user", content="q"), msg]
+        session.switch_model.return_value = (False, "unknown model")
+        self.assertFalse(ctrl.switch_model("nope")[0])
+        self.assertEqual(msg.reasoning, "old thinking")
+        models = {"reasoner": "deepseek-reasoner", "glm": "glm-4.7"}
+
+        def switch(name):
+            session.model = models[name]
+            return True, "switched"
+
+        session.switch_model.side_effect = switch
+        # same family (deepseek-chat -> deepseek-reasoner): kept
+        self.assertEqual(ctrl.switch_model("reasoner"), (True, "switched"))
+        self.assertEqual(msg.reasoning, "old thinking")
+        self.assertEqual(ctrl.switch_model("glm"), (True, "switched"))
+        self.assertIsNone(msg.reasoning)
+        self.assertEqual(msg.content, "answer")
+
+
 if __name__ == "__main__":
     unittest.main()

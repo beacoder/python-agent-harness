@@ -1358,6 +1358,35 @@ class TestModelSwitching(unittest.TestCase):
         self.assertTrue(success)
         self.assertIs(session.reasoning_replay, False)
 
+    def test_switch_model_drops_earlier_reasoning(self):
+        """A switch to another model family drops earlier reasoning; a
+        failed switch keeps it."""
+        session = RecordingSession(model_profiles={"glm": {"model": "glm-4.7"}})
+        msg = Message(role="assistant", content="answer", reasoning="old thinking")
+        session.last_messages = [Message(role="user", content="q"), msg]
+        self.assertFalse(session.switch_model("nope")[0])
+        self.assertEqual(msg.reasoning, "old thinking")
+        self.assertTrue(session.switch_model("glm")[0])
+        self.assertIsNone(msg.reasoning)
+        self.assertEqual(msg.content, "answer")
+
+    def test_switch_within_model_family_keeps_reasoning(self):
+        """Re-selecting the model or moving within its family is not a
+        family switch: nothing dropped."""
+        session = RecordingSession(
+            model_profiles={
+                "glm": {"model": "glm-4.7"},
+                "glm-alt": {"model": "glm-4.7"},
+                "glm-new": {"model": "zai-org/GLM-5.2-FP8"},
+            }
+        )
+        self.assertTrue(session.switch_model("glm")[0])
+        msg = Message(role="assistant", content="answer", reasoning="thinking")
+        session.last_messages = [Message(role="user", content="q"), msg]
+        for name in ("glm", "glm-alt", "glm-new"):
+            self.assertTrue(session.switch_model(name)[0])
+            self.assertEqual(msg.reasoning, "thinking", name)
+
     def test_switch_model_unknown_name_fails(self):
         """Switching to an unknown model name returns error message."""
         session = RecordingSession(

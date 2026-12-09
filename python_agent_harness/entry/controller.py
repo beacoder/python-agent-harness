@@ -26,6 +26,7 @@ from ..core.agent import run_agent_loop
 from ..core.models import Message, api_safe
 from ..io.attachments import AttachmentError
 from ..io.text_filter import strip_final_check
+from ..llm.client import model_family
 from ..session import config
 from ..session.hooks import RunStatus
 from ..session.session import Session
@@ -251,7 +252,13 @@ class Controller:
         self.session.switch_to_build()
 
     def switch_model(self, name: str) -> tuple[bool, str]:
-        return self.session.switch_model(name)
+        previous_model = self.session.model
+        success, msg = self.session.switch_model(name)
+        if success and model_family(self.session.model) != model_family(previous_model):
+            # the next run starts from this history, not last_messages
+            for m in self.conversation_history:
+                m.reasoning = None
+        return success, msg
 
     def switch_agent(self, name: str) -> tuple[bool, str]:
         return self.session.switch_agent(name)

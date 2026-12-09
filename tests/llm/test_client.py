@@ -2176,10 +2176,24 @@ class TestImageInputModelResolution(unittest.TestCase):
         )
 
 
+class TestModelFamily(unittest.TestCase):
+    def test_known_families_by_substring_else_exact_name(self):
+        from python_agent_harness.llm.client import model_family
+
+        for model, family in (
+            ("deepseek-chat", "deepseek"),
+            ("deepseek-ai/DeepSeek-V4.1-Flash-1017", "deepseek"),
+            ("zai-org/GLM-5.2-FP8", "glm"),
+            ("qwen3-max", "qwen"),
+            ("GPT-5-mini", "gpt-5-mini"),
+        ):
+            self.assertEqual(model_family(model), family, model)
+
+
 class TestReasoningReplayPayload(unittest.TestCase):
     """_payload echoes reasoning back via the provider strategy from
-    _replay_config(): DeepSeek — only with tools; GLM — always, plus
-    ``thinking.clear_thinking = false``; others — never.
+    _replay_config(): default — always; DeepSeek — only with tools;
+    GLM — always, plus ``thinking.clear_thinking = false``.
     Content is answer-only, so it is never altered."""
 
     def _client(self, model: str = "deepseek-chat") -> Client:
@@ -2230,12 +2244,23 @@ class TestReasoningReplayPayload(unittest.TestCase):
         for m in payload["messages"]:
             self.assertNotIn("reasoning_content", m)
 
-    def test_replay_skipped_for_non_deepseek_model(self):
-        c = self._client(model="gpt-5-mini")
-        payload = c._payload(self._reasoning_msgs(), tools=self._tools(), reasoning_replay=True)
+    def test_default_model_replays_with_and_without_tools(self):
+        """Other models (e.g. Qwen): no tools gate, no extra fields."""
+        c = self._client(model="qwen3-max")
+        for tools in (self._tools(), None):
+            payload = c._payload(self._reasoning_msgs(), tools=tools, reasoning_replay=True)
+            msgs = payload["messages"]
+            self.assertEqual(msgs[1]["reasoning_content"], "old thinking")
+            self.assertEqual(msgs[3]["reasoning_content"], "new thinking")
+            for i in (0, 2, 4):
+                self.assertNotIn("reasoning_content", msgs[i])
+            self.assertNotIn("thinking", payload)
+
+    def test_default_model_replay_off_sends_nothing(self):
+        c = self._client(model="qwen3-max")
+        payload = c._payload(self._reasoning_msgs(), tools=self._tools())
         for m in payload["messages"]:
             self.assertNotIn("reasoning_content", m)
-        self.assertNotIn("thinking", payload)
 
     def test_replay_skips_messages_without_reasoning(self):
         c = self._client()
@@ -2270,6 +2295,21 @@ class TestReasoningReplayPayload(unittest.TestCase):
             ("reasoning_content", {1: "old thinking", 3: "new thinking"}),
         )
         self.assertEqual(c.replayed_reasoning(msgs, self._tools(), False), ("", {}))
+
+    def test_image_stripping_keeps_reasoning(self):
+        """_strip_image_parts rebuilds messages; reasoning must survive."""
+        from python_agent_harness.core.models import ImagePart
+
+        c = self._client(model="qwen3-max")
+        msgs = [
+            Message(
+                role="assistant",
+                content=[ImagePart(url="https://example.com/a.png")],
+                reasoning="saw it",
+            )
+        ]
+        payload = c._payload(msgs, reasoning_replay=True, supports_image_input=False)
+        self.assertEqual(payload["messages"][0]["reasoning_content"], "saw it")
 
     # -- GLM --------------------------------------------------------------
     def test_glm_replays_all_turns_without_tools(self):
