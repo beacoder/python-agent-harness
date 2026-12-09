@@ -623,10 +623,9 @@ def compact_summary(
 
     Shared by the in-loop compaction (``AgentLoop.compact``) and the
     manual /compact command (``Session.compact_conversation``).
-    Returns the summary text with the reasoning preamble stripped, or
-    None when the response carries no text.  Client exceptions
-    propagate to the caller, which owns the failure handling
-    (log/notify/status message).
+    Returns the summary text (answer only, no reasoning), or None when
+    the response carries no text.  Client exceptions propagate to the
+    caller, which owns the failure handling (log/notify/status message).
     """
     system = read_prompt_file("compact.md")
     kwargs: dict[str, Any] = {}
@@ -637,7 +636,7 @@ def compact_summary(
         system=system,
         **kwargs,
     )
-    summary = resp.text_without_reasoning()
+    summary = resp.text()
     return summary or None
 
 

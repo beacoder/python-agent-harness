@@ -128,41 +128,22 @@ class TestMessageToApi(unittest.TestCase):
         text = "日本語 🎉 café"
         self.assertEqual(Message(role="user", content=text).to_api()["content"], text)
 
-    def test_reasoning_prefix_stripped_from_api_content(self):
-        """The client merges reasoning ahead of the answer into content;
-        to_api() must not re-send that reasoning over the wire."""
-        reasoning = "Let me think about this carefully."
-        m = Message(
-            role="assistant",
-            content=reasoning + "\n\nThe answer is 42.",
-            reasoning=reasoning,
-        )
-        # stored content keeps the reasoning (TUI strips it for display)
-        self.assertTrue(m.content.startswith(reasoning))
-        # wire content drops it
-        self.assertEqual(m.to_api()["content"], "The answer is 42.")
-
-    def test_reasoning_stripped_when_not_exact_prefix(self):
-        """Leading whitespace/newlines before the reasoning block are
-        tolerated, and the newline separator after it is removed."""
-        reasoning = "thinking"
-        m = Message(
-            role="assistant",
-            content="\n\n" + reasoning + "\n\nanswer",
-            reasoning=reasoning,
-        )
-        self.assertEqual(m.to_api()["content"], "answer")
+    def test_content_sent_verbatim_despite_reasoning(self):
+        """Content is answer-only: to_api() never edits it based on the
+        reasoning (a prefix/substring match used to cut real answer text)."""
+        for content, reasoning in (
+            ("The answer is 42.", "The"),
+            ("Fix parser bug", "bug"),
+            ("Line one\nLine two", "\n"),
+        ):
+            m = Message(role="assistant", content=content, reasoning=reasoning)
+            self.assertEqual(m.to_api()["content"], content)
+            self.assertEqual(m.text(), content)
+            self.assertNotIn("reasoning_content", m.to_api())
 
     def test_no_reasoning_leaves_content_untouched(self):
         m = Message(role="assistant", content="plain answer")
         self.assertEqual(m.to_api()["content"], "plain answer")
-
-    def test_reasoning_only_content_becomes_empty_over_wire(self):
-        """A reasoning-only message (no answer) sends empty content, not
-        the reasoning text."""
-        reasoning = "just thinking, no answer"
-        m = Message(role="assistant", content=reasoning, reasoning=reasoning)
-        self.assertEqual(m.to_api()["content"], "")
 
 
 class TestToolParameters(unittest.TestCase):

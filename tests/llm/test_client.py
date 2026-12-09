@@ -48,21 +48,23 @@ def make_client(
 
 class TestClientStreaming(unittest.TestCase):
     def test_reasoning_content_streamed_and_captured(self):
-        """reasoning_content deltas stream normally (on_delta) AND are
-        captured on the message so the TUI can collapse them later;
-        tool-call fragments accumulate into complete ToolCalls."""
+        """Reasoning streams via on_reasoning_delta into ``reasoning``,
+        the answer via on_delta into ``content``; tool-call fragments
+        accumulate into complete ToolCalls."""
         c = make_client()
         deltas: list[str] = []
+        reasoning_deltas: list[str] = []
         tc_fragments: list[tuple[str, str, str]] = []
         msg, usage = c.chat(
             [Message(role="user", content="hi")],
             on_delta=deltas.append,
+            on_reasoning_delta=reasoning_deltas.append,
             on_tool_call=lambda name, tid, frag: tc_fragments.append((name, tid, frag)),
         )
-        self.assertEqual("".join(deltas), "thinking hardHello world")
-        self.assertEqual(msg.content, "thinking hardHello world")
+        self.assertEqual("".join(deltas), "Hello world")
+        self.assertEqual("".join(reasoning_deltas), "thinking hard")
+        self.assertEqual(msg.content, "Hello world")
         self.assertEqual(msg.reasoning, "thinking hard")
-        self.assertIn("Hello world", msg.content)
         self.assertEqual(usage.input_tokens, 12)
         self.assertEqual(len(msg.tool_calls), 1)
         self.assertEqual(msg.tool_calls[0].id, "call_1")
@@ -87,12 +89,18 @@ class TestClientStreaming(unittest.TestCase):
         ]
         c = make_client()
         deltas: list[str] = []
+        reasoning_deltas: list[str] = []
         try:
-            msg, _ = c.chat([Message(role="user", content="hi")], on_delta=deltas.append)
+            msg, _ = c.chat(
+                [Message(role="user", content="hi")],
+                on_delta=deltas.append,
+                on_reasoning_delta=reasoning_deltas.append,
+            )
         finally:
             c.close()
-        self.assertEqual("".join(deltas), "thinking hardHello world")
-        self.assertEqual(msg.content, "thinking hardHello world")
+        self.assertEqual("".join(deltas), "Hello world")
+        self.assertEqual("".join(reasoning_deltas), "thinking hard")
+        self.assertEqual(msg.content, "Hello world")
         self.assertEqual(msg.reasoning, "thinking hard")
 
     def test_tool_call_null_index_does_not_merge_or_crash(self):
@@ -307,20 +315,23 @@ class TestClientNonStreaming(unittest.TestCase):
         }
         c = make_client()
         deltas: list[str] = []
+        reasoning_deltas: list[str] = []
         tc_calls: list[tuple[str, str, str]] = []
         try:
             msg, usage = c.chat(
                 [Message(role="user", content="hi")],
                 stream=False,
                 on_delta=deltas.append,
+                on_reasoning_delta=reasoning_deltas.append,
                 on_tool_call=lambda name, tid, frag: tc_calls.append((name, tid, frag)),
             )
         finally:
             c.close()
         self.assertEqual(msg.reasoning, "mulling")
-        # content includes reasoning first, exactly like the streaming path
-        self.assertEqual(msg.content, "mullingthe answer")
-        self.assertEqual(deltas, ["mulling", "the answer"])
+        # reasoning fires first on its own channel, as in streaming
+        self.assertEqual(msg.content, "the answer")
+        self.assertEqual(deltas, ["the answer"])
+        self.assertEqual(reasoning_deltas, ["mulling"])
         self.assertEqual(len(msg.tool_calls), 2)
         self.assertEqual(msg.tool_calls[0].id, "call_1")
         self.assertEqual(msg.tool_calls[0].name, "Read")
@@ -511,7 +522,7 @@ class TestClientNonStreaming(unittest.TestCase):
         finally:
             c.close()
         self.assertEqual(msg.reasoning, "mulling")
-        self.assertEqual(msg.content, "mullingthe answer")
+        self.assertEqual(msg.content, "the answer")
 
     def test_sync_chat_missing_choice_no_crash(self):
         """A non-streaming response with no choices at all yields an
@@ -630,12 +641,18 @@ class TestClientRetry(unittest.TestCase):
         fake_openai_server.STATUS_QUEUE = [429]
         c = self.make_fast_client()
         deltas: list[str] = []
+        reasoning_deltas: list[str] = []
         try:
-            msg, _ = c.chat([Message(role="user", content="hi")], on_delta=deltas.append)
+            msg, _ = c.chat(
+                [Message(role="user", content="hi")],
+                on_delta=deltas.append,
+                on_reasoning_delta=reasoning_deltas.append,
+            )
         finally:
             c.close()
-        self.assertEqual("".join(deltas), "thinking hardHello world")
-        self.assertEqual(msg.content, "thinking hardHello world")
+        self.assertEqual("".join(deltas), "Hello world")
+        self.assertEqual("".join(reasoning_deltas), "thinking hard")
+        self.assertEqual(msg.content, "Hello world")
         self.assertEqual(len(fake_openai_server.REQUEST_BODIES), 2)
 
     def test_cancel_check_aborts_backoff_sleep(self):
@@ -833,6 +850,40 @@ class TestClientLogging(unittest.TestCase):
         _log_llm_interaction(log_file, payload, resp, usage)
         with open(log_file, encoding="utf-8") as f:
             return f.read()
+
+    def test_logs_reply_reasoning(self):
+        """Reasoning is not in content, so the log records it separately."""
+        with tempfile.TemporaryDirectory(prefix="pah-log-") as d:
+            payload = {"model": "fake", "messages": [{"role": "user", "content": "hi"}]}
+            resp = Message(role="assistant", content="hello", reasoning="let me think")
+            text = self._logged(d, payload, resp, Usage())
+        _, body = self._parse_logs(text)
+        reply = body["messages"][-1]
+        self.assertEqual((reply["reasoning_content"], reply["content"]), ("let me think", "hello"))
+
+    def test_logs_every_request_field(self):
+        """The log mirrors the real request: top-level fields such as
+        GLM's thinking.clear_thinking or temperature must not be dropped."""
+        c = Client(base_url="http://x/v1", api_key="k", model="glm-4.7")
+        self.addCleanup(c.close)
+        payload = c._payload(
+            [Message(role="user", content="hi")],
+            temperature=0.2,
+            max_tokens=64,
+            reasoning_effort="high",
+            reasoning_replay=True,
+        )
+        with tempfile.TemporaryDirectory(prefix="pah-log-") as d:
+            text = self._logged(d, payload, Message(role="assistant", content="ok"), Usage())
+        _, body = self._parse_logs(text)
+        self.assertEqual(body["thinking"], {"type": "enabled", "clear_thinking": False})
+        self.assertEqual(
+            (body["temperature"], body["max_tokens"], body["reasoning_effort"]),
+            (0.2, 64, "high"),
+        )
+        self.assertIs(body["stream"], True)
+        self.assertNotIn("tools", body)  # absent/empty fields stay out
+        self.assertEqual(body["messages"][-1], {"role": "assistant", "content": "ok"})
 
     def test_writes_request_body_and_assistant_reply(self):
         with tempfile.TemporaryDirectory(prefix="pah-log-") as d:
@@ -1524,7 +1575,9 @@ class TestClientCallbackIsolation(unittest.TestCase):
         c = make_offline_client(retry_max=3, retry_base_delay=0.01, retry_max_delay=0.01)
         calls = {"n": 0}
 
-        def fake_stream(payload, on_delta, on_tool_call, usage, cancel_check=None):
+        def fake_stream(
+            payload, on_delta, on_reasoning_delta, on_tool_call, usage, cancel_check=None
+        ):
             on_delta("hello")  # invokes the wrapped user callback
             return (["hello"], [], {})
 
@@ -1548,7 +1601,9 @@ class TestClientCallbackIsolation(unittest.TestCase):
         c = make_offline_client(retry_max=3, retry_base_delay=0.01, retry_max_delay=0.01)
         calls = {"n": 0}
 
-        def fake_stream(payload, on_delta, on_tool_call, usage, cancel_check=None):
+        def fake_stream(
+            payload, on_delta, on_reasoning_delta, on_tool_call, usage, cancel_check=None
+        ):
             on_tool_call("Read", "call_1", '{"path":"x"}')
             return ([], [], {0: {"id": "call_1", "name": "Read", "arguments": '{"path":"x"}'}})
 
@@ -1580,7 +1635,9 @@ class TestRetryAfterPartialStream(unittest.TestCase):
         deltas: list[str] = []
         retries = {"n": 0}
 
-        def fake_stream(payload, on_delta, on_tool_call, usage, cancel_check=None):
+        def fake_stream(
+            payload, on_delta, on_reasoning_delta, on_tool_call, usage, cancel_check=None
+        ):
             n = calls["n"]
             calls["n"] += 1
             if n == 0:
@@ -1623,7 +1680,9 @@ class TestAuthRefreshOn401(unittest.TestCase):
         c = make_offline_client(retry_max=3, retry_base_delay=0.01, retry_max_delay=0.01)
         calls = {"n": 0}
 
-        def fake_stream(payload, on_delta, on_tool_call, usage, cancel_check=None):
+        def fake_stream(
+            payload, on_delta, on_reasoning_delta, on_tool_call, usage, cancel_check=None
+        ):
             n = calls["n"]
             calls["n"] += 1
             if n == 0:
@@ -1649,7 +1708,9 @@ class TestAuthRefreshOn401(unittest.TestCase):
         c = make_offline_client(retry_max=3, retry_base_delay=0.01, retry_max_delay=0.01)
         calls = {"n": 0}
 
-        def fake_stream(payload, on_delta, on_tool_call, usage, cancel_check=None):
+        def fake_stream(
+            payload, on_delta, on_reasoning_delta, on_tool_call, usage, cancel_check=None
+        ):
             calls["n"] += 1
             raise AuthExpiredError("API error 401: Unauthorized")
 
@@ -1673,7 +1734,9 @@ class TestAuthRefreshOn401(unittest.TestCase):
         c = make_offline_client(retry_max=3, retry_base_delay=0.01, retry_max_delay=0.01)
         calls = {"n": 0}
 
-        def fake_stream(payload, on_delta, on_tool_call, usage, cancel_check=None):
+        def fake_stream(
+            payload, on_delta, on_reasoning_delta, on_tool_call, usage, cancel_check=None
+        ):
             calls["n"] += 1
             raise AuthExpiredError("API error 401: Unauthorized")
 
@@ -1696,7 +1759,9 @@ class TestAuthRefreshOn401(unittest.TestCase):
         c = make_offline_client(retry_max=3, retry_base_delay=0.01, retry_max_delay=0.01)
         old_http = c._http
 
-        def fake_stream(payload, on_delta, on_tool_call, usage, cancel_check=None):
+        def fake_stream(
+            payload, on_delta, on_reasoning_delta, on_tool_call, usage, cancel_check=None
+        ):
             raise AuthExpiredError("API error 401: Unauthorized")
 
         with (
@@ -1817,7 +1882,7 @@ class TestAuthRefreshOn401(unittest.TestCase):
         c = make_offline_client(retry_max=3, retry_base_delay=0.01, retry_max_delay=0.01)
         calls = {"n": 0}
 
-        def fake_sync(payload, on_delta, on_tool_call, usage):
+        def fake_sync(payload, on_delta, on_reasoning_delta, on_tool_call, usage):
             n = calls["n"]
             calls["n"] += 1
             if n == 0:
@@ -1848,7 +1913,9 @@ class TestAuthRefreshOnConfigurableStatusCodes(unittest.TestCase):
         c = make_offline_client(retry_max=3, retry_base_delay=0.01, retry_max_delay=0.01)
         calls = {"n": 0}
 
-        def fake_stream(payload, on_delta, on_tool_call, usage, cancel_check=None):
+        def fake_stream(
+            payload, on_delta, on_reasoning_delta, on_tool_call, usage, cancel_check=None
+        ):
             n = calls["n"]
             calls["n"] += 1
             if n == 0:
@@ -1873,7 +1940,9 @@ class TestAuthRefreshOnConfigurableStatusCodes(unittest.TestCase):
         c = make_offline_client(retry_max=3, retry_base_delay=0.01, retry_max_delay=0.01)
         calls = {"n": 0}
 
-        def fake_stream(payload, on_delta, on_tool_call, usage, cancel_check=None):
+        def fake_stream(
+            payload, on_delta, on_reasoning_delta, on_tool_call, usage, cancel_check=None
+        ):
             calls["n"] += 1
             raise AuthExpiredError("API error 502: Bad Gateway")
 
@@ -1896,7 +1965,9 @@ class TestAuthRefreshOnConfigurableStatusCodes(unittest.TestCase):
         c = make_offline_client(retry_max=3, retry_base_delay=0.01, retry_max_delay=0.01)
         calls = {"n": 0}
 
-        def fake_stream(payload, on_delta, on_tool_call, usage, cancel_check=None):
+        def fake_stream(
+            payload, on_delta, on_reasoning_delta, on_tool_call, usage, cancel_check=None
+        ):
             n = calls["n"]
             calls["n"] += 1
             if n == 0:
@@ -1922,7 +1993,9 @@ class TestAuthRefreshOnConfigurableStatusCodes(unittest.TestCase):
         c = make_offline_client(retry_max=2, retry_base_delay=0.01, retry_max_delay=0.01)
         calls = {"n": 0}
 
-        def fake_stream(payload, on_delta, on_tool_call, usage, cancel_check=None):
+        def fake_stream(
+            payload, on_delta, on_reasoning_delta, on_tool_call, usage, cancel_check=None
+        ):
             calls["n"] += 1
             raise RetryableApiError("API error 503: Service Unavailable")
 
@@ -1944,7 +2017,7 @@ class TestAuthRefreshOnConfigurableStatusCodes(unittest.TestCase):
         c = make_offline_client(retry_max=3, retry_base_delay=0.01, retry_max_delay=0.01)
         calls = {"n": 0}
 
-        def fake_sync(payload, on_delta, on_tool_call, usage):
+        def fake_sync(payload, on_delta, on_reasoning_delta, on_tool_call, usage):
             n = calls["n"]
             calls["n"] += 1
             if n == 0:
@@ -2101,6 +2174,128 @@ class TestImageInputModelResolution(unittest.TestCase):
             payload["messages"][0]["content"],
             "[1 image omitted: model does not support image input]",
         )
+
+
+class TestReasoningReplayPayload(unittest.TestCase):
+    """_payload echoes reasoning back via the provider strategy from
+    _replay_config(): DeepSeek — only with tools; GLM — always, plus
+    ``thinking.clear_thinking = false``; others — never.
+    Content is answer-only, so it is never altered."""
+
+    def _client(self, model: str = "deepseek-chat") -> Client:
+        c = Client(base_url="http://x/v1", api_key="k", model=model)
+        self.addCleanup(c.close)
+        return c
+
+    def _tools(self):
+        return [ToolSpec(name="Read", description="read", parameters={"type": "object"})]
+
+    def _reasoning_msgs(self):
+        # a finished earlier turn, then the current turn's tool round
+        return [
+            Message(role="user", content="hi"),
+            Message(role="assistant", content="answer", reasoning="old thinking"),
+            Message(role="user", content="next"),
+            Message(
+                role="assistant",
+                content="",
+                reasoning="new thinking",
+                tool_calls=[ToolCall(id="1", name="Read", arguments="{}")],
+            ),
+            Message(role="tool", content="data", tool_call_id="1", name="Read"),
+        ]
+
+    def test_default_does_not_emit_reasoning_content(self):
+        c = self._client()
+        payload = c._payload(self._reasoning_msgs(), tools=self._tools())
+        for m in payload["messages"]:
+            self.assertNotIn("reasoning_content", m)
+        self.assertEqual(payload["messages"][1]["content"], "answer")
+
+    def test_deepseek_replays_all_assistant_reasoning_with_tools(self):
+        c = self._client()
+        payload = c._payload(self._reasoning_msgs(), tools=self._tools(), reasoning_replay=True)
+        msgs = payload["messages"]
+        self.assertEqual(msgs[1]["reasoning_content"], "old thinking")
+        self.assertEqual(msgs[3]["reasoning_content"], "new thinking")
+        for i in (0, 2, 4):
+            self.assertNotIn("reasoning_content", msgs[i])
+        self.assertEqual(msgs[1]["content"], "answer")
+
+    def test_replay_skipped_without_tools(self):
+        """DeepSeek ignores reasoning_content when the request has no
+        tools parameter, so we must not send it either."""
+        c = self._client()
+        payload = c._payload(self._reasoning_msgs(), reasoning_replay=True)
+        for m in payload["messages"]:
+            self.assertNotIn("reasoning_content", m)
+
+    def test_replay_skipped_for_non_deepseek_model(self):
+        c = self._client(model="gpt-5-mini")
+        payload = c._payload(self._reasoning_msgs(), tools=self._tools(), reasoning_replay=True)
+        for m in payload["messages"]:
+            self.assertNotIn("reasoning_content", m)
+        self.assertNotIn("thinking", payload)
+
+    def test_replay_skips_messages_without_reasoning(self):
+        c = self._client()
+        msgs = [Message(role="assistant", content="plain")]
+        payload = c._payload(msgs, tools=self._tools(), reasoning_replay=True)
+        self.assertNotIn("reasoning_content", payload["messages"][0])
+
+    def test_replay_reasoning_content_is_surrogate_safe(self):
+        """reasoning_content is a second carrier of model text into the
+        request body: a lone surrogate (surrogateescape file reads) must
+        be replaced, or httpx raises UnicodeEncodeError on send."""
+        c = self._client()
+        msgs = [Message(role="assistant", content="answer", reasoning="think\ud800ing")]
+        payload = c._payload(msgs, tools=self._tools(), reasoning_replay=True)
+        self.assertEqual(payload["messages"][0]["reasoning_content"], "think\ufffding")
+        json.dumps(payload).encode("utf-8")  # must not raise
+
+    def test_replay_indices_survive_system_prompt(self):
+        payload = self._client()._payload(
+            self._reasoning_msgs(), tools=self._tools(), system="SYS", reasoning_replay=True
+        )
+        self.assertEqual(payload["messages"][0]["role"], "system")
+        self.assertEqual(payload["messages"][4]["reasoning_content"], "new thinking")
+
+    def test_replayed_reasoning_matches_payload(self):
+        """The estimator hook reports exactly what _payload sends."""
+        c = self._client()
+        msgs = self._reasoning_msgs()
+        field_name, replay = c.replayed_reasoning(msgs, self._tools(), True)
+        self.assertEqual(
+            (field_name, replay),
+            ("reasoning_content", {1: "old thinking", 3: "new thinking"}),
+        )
+        self.assertEqual(c.replayed_reasoning(msgs, self._tools(), False), ("", {}))
+
+    # -- GLM --------------------------------------------------------------
+    def test_glm_replays_all_turns_without_tools(self):
+        """GLM preserved thinking keeps every turn and needs no tools."""
+        c = self._client(model="glm-4.7")
+        payload = c._payload(self._reasoning_msgs(), reasoning_replay=True)
+        self.assertEqual(payload["messages"][1]["reasoning_content"], "old thinking")
+        self.assertEqual(payload["messages"][3]["reasoning_content"], "new thinking")
+        self.assertEqual(payload["messages"][1]["content"], "answer")
+
+    def test_glm_replay_nests_clear_thinking_under_thinking(self):
+        c = self._client(model="zai/glm-4.6")
+        payload = c._payload(self._reasoning_msgs(), tools=self._tools(), reasoning_replay=True)
+        self.assertEqual(payload["thinking"], {"type": "enabled", "clear_thinking": False})
+        self.assertNotIn("clear_thinking", payload)
+
+    def test_glm_replay_off_omits_thinking(self):
+        c = self._client(model="glm-4.7")
+        payload = c._payload(self._reasoning_msgs(), reasoning_replay=False)
+        self.assertNotIn("thinking", payload)
+        self.assertNotIn("clear_thinking", payload)
+
+    def test_deepseek_replay_does_not_add_thinking(self):
+        c = self._client(model="deepseek-chat")
+        payload = c._payload(self._reasoning_msgs(), tools=self._tools(), reasoning_replay=True)
+        self.assertNotIn("thinking", payload)
 
 
 class TestClientCancelCheck(unittest.TestCase):

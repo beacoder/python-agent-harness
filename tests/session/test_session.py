@@ -521,18 +521,18 @@ class TestTitleGeneration(unittest.TestCase):
         session.client = client
         return session
 
-    def test_reasoning_preamble_stripped_when_not_prefix(self):
-        """Reasoning text appearing inside the title (not just as a
-        prefix) is removed before sanitization."""
+    def test_reasoning_text_inside_title_is_kept(self):
+        """Content is answer-only: a title that happens to contain the
+        reasoning text must not be mangled (regression: str.replace)."""
 
         def chat_sync(
             messages, system=None, temperature=None, max_tokens=None, reasoning_effort=None
         ):
-            return Message(role="assistant", content="Title XYZ here", reasoning="XYZ"), Usage()
+            return Message(role="assistant", content="Fix parser bug", reasoning="bug"), Usage()
 
         session = self.make_session(chat_sync)
         session.generate_session_title()
-        self.assertEqual(session.store.title, "Title-here")
+        self.assertEqual(session.store.title, "Fix-parser-bug")
         self.assertFalse(session.store.title_pending)
 
     def test_title_failure_is_logged(self):
@@ -1338,6 +1338,26 @@ class TestModelSwitching(unittest.TestCase):
         self.assertEqual(session.client.base_url, "https://api.deepseek.com/v1")
         self.assertEqual(session.client.api_key, "sk-deepseek")
 
+    def test_switch_model_applies_reasoning_replay(self):
+        """A profile's reasoning_replay overrides the main value; unset inherits it."""
+        session = RecordingSession(
+            model_profiles={
+                "deepseek": {"model": "deepseek-chat", "reasoning_replay": True},
+                "glm": {"model": "glm-model"},
+            },
+            llm_settings={"reasoning_replay": False},
+        )
+        self.assertIs(session.reasoning_replay, False)
+        success, _ = session.switch_model("deepseek")
+        self.assertTrue(success)
+        self.assertIs(session.reasoning_replay, True)
+        success, _ = session.switch_model("glm")
+        self.assertTrue(success)
+        self.assertIs(session.reasoning_replay, False)
+        success, _ = session.switch_model("default")
+        self.assertTrue(success)
+        self.assertIs(session.reasoning_replay, False)
+
     def test_switch_model_unknown_name_fails(self):
         """Switching to an unknown model name returns error message."""
         session = RecordingSession(
@@ -1388,28 +1408,45 @@ class TestModelSwitching(unittest.TestCase):
         inherit the main ones: a stale inherited reasoning_effort (the
         previous model's) is rejected by the new backend."""
         session = RecordingSession(
-            model_profiles={"deepseek": {"model": "deepseek-v4-flash", "reasoning_effort": "high"}}
+            model_profiles={
+                "deepseek": {
+                    "model": "deepseek-v4-flash",
+                    "reasoning_effort": "high",
+                    "reasoning_replay": True,
+                }
+            }
         )
         session.reasoning_effort = "medium"
         session._apply_subagent_inheritance()
         self.assertEqual(session.subagent_reasoning_effort, "medium")
+        self.assertIs(session.subagent_reasoning_replay, False)
         success, _ = session.switch_model("deepseek")
         self.assertTrue(success)
         self.assertEqual(session.reasoning_effort, "high")
         self.assertEqual(session.subagent_reasoning_effort, "high")
+        self.assertIs(session.subagent_reasoning_replay, True)
 
     def test_switch_model_keeps_explicit_subagent_options(self):
         """An explicit subagent_llm option must survive a /model switch
         instead of being overwritten by the new main value."""
         session = RecordingSession(
-            model_profiles={"deepseek": {"model": "deepseek-v4-flash", "reasoning_effort": "high"}}
+            model_profiles={
+                "deepseek": {
+                    "model": "deepseek-v4-flash",
+                    "reasoning_effort": "high",
+                    "reasoning_replay": True,
+                }
+            }
         )
         session._subagent_overrides["reasoning_effort"] = "low"
+        session._subagent_overrides["reasoning_replay"] = False
         session._apply_subagent_inheritance()
         success, _ = session.switch_model("deepseek")
         self.assertTrue(success)
         self.assertEqual(session.reasoning_effort, "high")
         self.assertEqual(session.subagent_reasoning_effort, "low")
+        self.assertIs(session.reasoning_replay, True)
+        self.assertIs(session.subagent_reasoning_replay, False)
 
     def test_switch_model_preserves_conversation_history(self):
         """Switching models does not clear conversation history."""

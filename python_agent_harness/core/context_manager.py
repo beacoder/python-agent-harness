@@ -35,14 +35,23 @@ class ContextManager:
         context_window_for: Any,
     ) -> None:
         loop = self.loop
-        raw = estimate_payload_tokens(
-            loop.system,
-            [m.to_api() for m in loop.messages],
-            [t.to_api() for t in loop.session.tool_specs()],
-        )
-        loop.session.calibrator.last_raw_estimate = raw
-        calibrated = loop.session.calibrator.calibrate(raw)
-        client = loop.session.client
+        session = loop.session
+        msgs = [m.to_api() for m in loop.messages]
+        specs = session.tool_specs()
+        # count reasoning the client will echo back (reasoning_replay);
+        # the ratio tracks the main context, so only the top-level client
+        replay_fn = getattr(session.client, "replayed_reasoning", None)
+        if loop.top_level and bool(session.reasoning_replay) and callable(replay_fn):
+            tools = specs if session.tools_enabled else None
+            result = replay_fn(loop.messages, tools, True)
+            if isinstance(result, tuple) and len(result) == 2 and isinstance(result[1], dict):
+                field_name, replay = result
+                for i, reasoning in replay.items():
+                    msgs[i][field_name] = reasoning
+        raw = estimate_payload_tokens(loop.system, msgs, [t.to_api() for t in specs])
+        session.calibrator.last_raw_estimate = raw
+        calibrated = session.calibrator.calibrate(raw)
+        client = session.client
         window = getattr(client, "context_window", None)
         if window is None:
             window = context_window_for(loop.session.model)

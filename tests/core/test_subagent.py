@@ -36,10 +36,12 @@ class SpyClient:
         max_tokens=None,
         reasoning_effort=None,
         on_delta=None,
+        on_reasoning_delta=None,
         stream=True,
         cancel_check=None,
         on_retry=None,
         supports_image_input=False,
+        reasoning_replay=False,
     ):
         self.systems.append(system)
         return Message(role="assistant", content="sub-agent done"), Usage(input_tokens=10)

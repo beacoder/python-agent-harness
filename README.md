@@ -120,7 +120,8 @@ All LLM settings live in `~/.config/python-agent-harness/config.json` (`C:\Users
     "model": "gpt-5-mini",
     "reasoning_effort": null,
     "stream": true,
-    "supports_image_input": false
+    "supports_image_input": false,
+    "reasoning_replay": false
   },
   "models": {
     "deepseek": { "base_url": "https://api.deepseek.com/v1", "model": "deepseek-chat" },
@@ -157,7 +158,7 @@ All LLM settings live in `~/.config/python-agent-harness/config.json` (`C:\Users
 
 ### Options
 
-- **`llm`** — main LLM config. Optional keys: `temperature`, `max_tokens`, `timeout`, `reasoning_effort`, `stream`, `supports_image_input`. `run --no-stream` overrides `stream`. `supports_image_input` (default `false`) controls whether `@path` images are sent or stripped.
+- **`llm`** — main LLM config. Optional keys: `temperature`, `max_tokens`, `timeout`, `reasoning_effort`, `stream`, `supports_image_input`, `reasoning_replay`. `run --no-stream` overrides `stream`. `supports_image_input` (default `false`) controls whether `@path` images are sent or stripped. `reasoning_replay` (default `false`) sends the model's earlier reasoning back with each request: better accuracy, at the cost of more input tokens.
 - **`models`** — named LLM profiles for `/model` switching. Partial settings; unset keys inherit from `llm`. `default` restores the main config.
 - **`context_windows`** — per-model context-window overrides (tokens). Keys are model names or substrings; first match wins. Overrides `CONTEXT_WINDOWS` in `config.py`.
 - **`supervision.max_nudges`** — completion-supervision budget: how many times the harness nudges the model back to work when it stops with a terminal answer. The budget is **per tool round** (it resets on every tool round), so the effective cap is `max_nudges × tool rounds`. Default `1`, which suits a model that rarely stops early; raise it for a weaker model that keeps stopping before the work is done, or set `0` to disable supervision. Each nudge costs one extra LLM round (a full history re-send), so a high value is expensive.

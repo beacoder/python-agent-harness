@@ -199,28 +199,12 @@ class Message:
         return d
 
     def _api_content(self) -> str | list[Any] | None:
-        """Content as sent over the wire, with the reasoning preamble removed.
+        """Content as sent over the wire.
 
-        The client merges streamed ``reasoning_content`` ahead of the
-        answer into ``content`` (so the live stream and stored history
-        show the model's thinking).  That reasoning is bookkeeping for
-        the current turn only — re-sending it on later turns just
-        inflates the context (and skews token estimation) and can
-        confuse the model, so it is stripped here at the API boundary.
-        The stored ``content`` is left untouched (the TUI collapses the
-        reasoning for display via its own helper).
-
-        For multimodal content, each part is serialized via ``to_api()``
-        when it is a ``TextPart`` or ``ImagePart``; strings and dicts pass
-        through unchanged.
+        ``content`` is answer-only (reasoning lives in ``reasoning``);
+        multimodal parts are serialized via ``_part_to_api``.
         """
         content = self.content
-        if self.reasoning and isinstance(content, str):
-            if content.startswith(self.reasoning):
-                return content[len(self.reasoning) :].lstrip("\n")
-            stripped = content.lstrip()
-            if stripped.startswith(self.reasoning):
-                return stripped[len(self.reasoning) :].lstrip("\n")
         if isinstance(content, list):
             return [self._part_to_api(p) for p in content]
         return content
@@ -254,22 +238,6 @@ class Message:
                         parts.append(p["thinking"])
             return "".join(parts)
         return ""
-
-    def text_without_reasoning(self) -> str:
-        """Plain text with the reasoning preamble stripped.
-
-        Use this for one-shot results (compaction, summary, title) where
-        the reasoning chain should not leak into the stored output.
-        """
-        t = self.text()
-        if self.reasoning and t:
-            if t.startswith(self.reasoning):
-                return t[len(self.reasoning) :].lstrip("\n")
-            stripped = t.lstrip()
-            if stripped.startswith(self.reasoning):
-                return stripped[len(self.reasoning) :].lstrip("\n")
-            return t.replace(self.reasoning, "").strip()
-        return t
 
 
 @dataclass

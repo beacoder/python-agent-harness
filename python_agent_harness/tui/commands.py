@@ -968,6 +968,7 @@ class CommandMixin:
         KEEP_ROUND_TIMES is for /compact, which keeps the user prompts.
         """
         self.stream_text = ""
+        self.reasoning_text = ""
         self.round_start = 0
         self.round_user_text = ""
         if not keep_round_times:

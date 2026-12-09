@@ -543,27 +543,32 @@ class TestTuiRender(unittest.TestCase):
         self.assertNotIn("\x1b[31m", row.plain)
         self.assertIn("dirtyanswer", row.plain)
 
-    def test_reasoning_streams_normally(self):
-        """While streaming, reasoning content shows up live like any
-        other text — the collapse only happens in the final history."""
+    def test_reasoning_streams_dim_until_answer(self):
+        """Live reasoning renders dim on its own; once answer text
+        arrives it collapses to the marker above the answer."""
         tui, _ = make_tui()
-        tui.stream_text = "thinking hard...\n\nanswer here"
+        tui.reasoning_text = "thinking hard..."
         row = tui._stream_row()
-        self.assertIsNotNone(row)
-        self.assertIn("thinking hard...", row.plain)
-        self.assertIn("answer here", row.plain)
+        self.assertIn("reasoning: thinking hard...", row.plain)
+        self.assertNotIn("assistant:", row.plain)
+        self.assertEqual(row.style, "dim")
+        tui.stream_text = "answer here"
+        row = tui._stream_row()
+        self.assertIn("reasoning ...", row.plain)
+        self.assertIn("assistant: answer here", row.plain)
+        self.assertNotIn("thinking hard", row.plain)
+        self.assertLess(row.plain.index("reasoning ..."), row.plain.index("assistant:"))
 
-    def test_reasoning_collapsed_in_history(self):
-        """Once the stream is done, the stored reasoning collapses to a
-        '...' marker in the history so it stops eating TUI space; the
-        answer stays fully visible.  The stored message is untouched."""
+    def test_reasoning_marker_in_history(self):
+        """History shows the answer plus a dim marker; content is never
+        edited by the reasoning (stored message untouched)."""
         tui, buf = make_tui()
         reasoning = "Let me think: Rayleigh scattering dominates..."
         tui.session.last_messages = [
             Message(role="user", content="why is the sky blue?"),
             Message(
                 role="assistant",
-                content=reasoning + "\n\nThe sky is blue due to Rayleigh scattering.",
+                content="The sky is blue due to Rayleigh scattering.",
                 reasoning=reasoning,
             ),
         ]
@@ -572,21 +577,14 @@ class TestTuiRender(unittest.TestCase):
         self.assertIn("reasoning ...", out)
         self.assertIn("Rayleigh scattering.", out)
         self.assertNotIn("Let me think", out)
-        # the stored message keeps its reasoning — only the display hides it
         self.assertEqual(tui.session.last_messages[1].reasoning, reasoning)
-        self.assertIn("Let me think", tui.session.last_messages[1].text())
 
-    def test_reasoning_collapsed_marker_shows_even_without_answer(self):
-        """A reasoning-only assistant message (no answer content) still
-        shows the collapse marker instead of vanishing entirely."""
+    def test_reasoning_marker_shows_without_answer(self):
+        """A reasoning-only assistant message still shows the marker."""
         tui, buf = make_tui()
         tui.session.last_messages = [
             Message(role="user", content="go"),
-            Message(
-                role="assistant",
-                content="pensive thoughts here",
-                reasoning="pensive thoughts here",
-            ),
+            Message(role="assistant", content="", reasoning="pensive thoughts here"),
         ]
         tui.console.print(tui._render_conversation())
         out = buf.getvalue()
@@ -594,15 +592,12 @@ class TestTuiRender(unittest.TestCase):
         self.assertNotIn("pensive thoughts", out)
 
     def test_reasoning_marker_before_tool_call_label(self):
-        """For a reasoned tool call the marker comes first: reasoning
-        happened before the tool invocation, so it renders above the
-        tool label."""
         tui, buf = make_tui()
         tui.session.last_messages = [
             Message(role="user", content="read the file"),
             Message(
                 role="assistant",
-                content="let me check the path first",
+                content="",
                 reasoning="let me check the path first",
                 tool_calls=[ToolCall(id="1", name="Read", arguments="{}")],
             ),
@@ -610,37 +605,31 @@ class TestTuiRender(unittest.TestCase):
         ]
         tui.console.print(tui._render_conversation())
         out = buf.getvalue()
-        self.assertIn("reasoning ...", out)
         self.assertIn("tool: Read", out)
         self.assertLess(out.index("reasoning ..."), out.index("tool: Read"))
         self.assertNotIn("let me check", out)
 
-    def test_non_string_reasoning_does_not_crash(self):
-        """A malformed (non-string) reasoning value must not raise —
-        display falls back to the raw content."""
+    def test_restored_message_shows_no_marker(self):
+        """Restored sessions carry no reasoning field: no marker."""
         tui, buf = make_tui()
         tui.session.last_messages = [
             Message(role="user", content="go"),
-            Message(
-                role="assistant",
-                content="full text here",
-                reasoning=["not", "a", "string"],
-            ),
+            Message(role="assistant", content="the answer"),
+        ]
+        tui.console.print(tui._render_conversation())
+        self.assertNotIn("reasoning ...", buf.getvalue())
+
+    def test_non_string_reasoning_does_not_crash(self):
+        """A malformed (non-string) reasoning value must not raise."""
+        tui, buf = make_tui()
+        tui.session.last_messages = [
+            Message(role="user", content="go"),
+            Message(role="assistant", content="full text here", reasoning=["not", "a", "string"]),
         ]
         tui.console.print(tui._render_conversation())
         out = buf.getvalue()
         self.assertIn("full text here", out)
         self.assertNotIn("reasoning ...", out)
-
-    def test_strip_reasoning(self):
-        """_strip_reasoning removes the leading reasoning prefix and
-        leaves non-matching text untouched."""
-        from python_agent_harness.tui import _strip_reasoning
-
-        self.assertEqual(_strip_reasoning("ABCanswer", "ABC"), "answer")
-        self.assertEqual(_strip_reasoning("  ABCanswer", "ABC"), "answer")
-        self.assertEqual(_strip_reasoning("answer", "ABC"), "answer")
-        self.assertEqual(_strip_reasoning("x", ""), "x")
 
     def test_long_conversation_bounded(self):
         """A long conversation is capped so rendering stays fast."""
@@ -692,6 +681,31 @@ class TestTuiRender(unittest.TestCase):
         tui._on_delta("chunk two")
         self.assertTrue(tui._data_event.is_set())
         self.assertEqual(tui.stream_text, "chunk one chunk two")
+
+    def test_reasoning_delta_uses_own_buffer(self):
+        """on_reasoning_delta fills reasoning_text (not stream_text),
+        wakes the render loop, and is cleared at the same boundaries."""
+        tui, _ = make_tui()
+        tui.on_reasoning_delta("thinking hard...")
+        self.assertTrue(tui._data_event.is_set())
+        tui.on_delta("answer here")
+        self.assertEqual(tui.reasoning_text, "thinking hard...")
+        self.assertEqual(tui.stream_text, "answer here")
+        for kind in ("tool_start", "retry", "run_finished"):
+            tui.reasoning_text = "x"
+            tui.on_notify(kind, [])
+            self.assertEqual(tui.reasoning_text, "", kind)
+
+    def test_reasoning_live_row_sanitized_and_bounded(self):
+        """Reasoning is model text written to the terminal: control
+        sequences are neutralized, and its buffer is bounded."""
+        tui, _ = make_tui()
+        tui.on_reasoning_delta("x" * 100_050)
+        self.assertEqual(len(tui.reasoning_text), 100_000)
+        tui.reasoning_text = "think \x1b]0;pwned\x07 hard"
+        row = tui._stream_row()
+        self.assertNotIn("\x1b", row.plain)
+        self.assertIn("hard", row.plain)
 
     def test_delta_buffer_bounded(self):
         """The stream buffer is bounded so per-frame slicing stays fast

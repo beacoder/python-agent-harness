@@ -110,7 +110,7 @@ class RunScript:
         if self.mode == "confirm":
             self.confirm_answer = session.confirm(f"{prompt}?")
         session.last_messages = [mock.Mock(role="assistant")]
-        session.last_messages[0].text_without_reasoning.return_value = f"answer to: {prompt}"
+        session.last_messages[0].text.return_value = f"answer to: {prompt}"
         session.notify("run_finished")
 
 
@@ -134,6 +134,7 @@ class FakeController:
         self.view = view
         session = self.session
         session.on_delta = view.on_delta
+        session.on_reasoning_delta = view.on_reasoning_delta
         session.notify_fn = view.on_notify
         session.log_fn = view.on_log
         session.confirm_fn = view.confirm
@@ -143,6 +144,7 @@ class FakeController:
         self.view = None
         session = self.session
         session.on_delta = None
+        session.on_reasoning_delta = None
         session.notify_fn = None
         session.log_fn = None
         session.confirm_fn = None
@@ -865,22 +867,20 @@ class TestServerView(unittest.TestCase):
         server = ServerTestBase._server(self)
         m1 = mock.Mock(role="user")
         m2 = mock.Mock(role="assistant")
-        m2.text_without_reasoning.return_value = (
+        m2.text.return_value = (
             "real answer\n\n[FINAL CHECK]\n- Goal: g\n- Status: SUCCESS\n- Evidence: e"
         )
         m3 = mock.Mock(role="tool")
         self.session.last_messages = [m1, m2, m3]
         self.assertEqual(server._final_answer(), "real answer")
         m4 = mock.Mock(role="assistant")
-        m4.text_without_reasoning.return_value = "  "
+        m4.text.return_value = "  "
         self.session.last_messages = [m4]
         self.assertEqual(server._final_answer(), "")
         m5 = mock.Mock(role="assistant")
-        m5.text_without_reasoning.return_value = "real answer"
+        m5.text.return_value = "real answer"
         m6 = mock.Mock(role="assistant")
-        m6.text_without_reasoning.return_value = (
-            "[FINAL CHECK]\n- Goal: g\n- Status: SUCCESS\n- Evidence: e"
-        )
+        m6.text.return_value = "[FINAL CHECK]\n- Goal: g\n- Status: SUCCESS\n- Evidence: e"
         self.session.last_messages = [m5, m6]
         self.assertEqual(server._final_answer(), "real answer")
 

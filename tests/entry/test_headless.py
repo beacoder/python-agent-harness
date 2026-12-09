@@ -102,16 +102,13 @@ class TestFinalAnswerText(unittest.TestCase):
         ]
         self.assertEqual(final_answer_text(session), "The answer is 4.")
 
-    def test_strips_reasoning_preamble(self):
+    def test_answer_is_content_not_reasoning(self):
+        """Content is answer-only; reasoning text inside it is not removed."""
         session = mock.Mock()
         session.last_messages = [
-            Message(
-                role="assistant",
-                content="Let me think... 1+1=2. So the answer is 2.",
-                reasoning="Let me think... 1+1=2. ",
-            ),
+            Message(role="assistant", content="So 2 is the answer, as 2 is even.", reasoning="2"),
         ]
-        self.assertEqual(final_answer_text(session), "So the answer is 2.")
+        self.assertEqual(final_answer_text(session), "So 2 is the answer, as 2 is even.")
 
     def test_skips_check_only_trailing_message(self):
         session = mock.Mock()
@@ -651,6 +648,20 @@ class TestUsageSnapshot(unittest.TestCase):
         self.assertEqual("".join(deltas), "Done.")
         full = "Done. \n\n[FINAL CHECK]\n- Goal: g\n- Status: SUCCESS\n- Evidence: e"
         self.assertEqual("".join(deltas), strip_final_check(full))
+
+    def test_reasoning_streams_as_delta_events(self):
+        """Wire format unchanged: reasoning chunks ride `delta` events
+        ahead of the answer, as before the reasoning channel split."""
+        out = io.StringIO()
+        view = JsonlView(out=out)
+        view.emit_start("p", [])
+        view.on_reasoning_delta("thinking... ")
+        view.on_delta("answer")
+        view.emit_result("answer")
+        lines = self._lines(out)
+        deltas = [line["text"] for line in lines if line["type"] == "delta"]
+        self.assertEqual("".join(deltas), "thinking... answer")
+        self.assertEqual(lines[-1]["type"], "result")
 
     def test_delta_stream_releases_tail_when_block_ruled_out(self):
         """A header that never completes into a block is real content and

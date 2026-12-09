@@ -148,13 +148,10 @@ class TestMessageMultimodal(unittest.TestCase):
         )
         self.assertEqual(m.text(), "dict text")
 
-    def test_reasoning_stripped_from_string_content(self):
-        m = Message(
-            role="assistant",
-            content="thinking\n\nanswer",
-            reasoning="thinking",
-        )
-        self.assertEqual(m.to_api()["content"], "answer")
+    def test_reasoning_never_alters_string_content(self):
+        m = Message(role="assistant", content="thinking\n\nanswer", reasoning="thinking")
+        self.assertEqual(m.to_api()["content"], "thinking\n\nanswer")
+        self.assertNotIn("reasoning_content", m.to_api())
 
 
 class TestSupportsImageInputSetting(unittest.TestCase):

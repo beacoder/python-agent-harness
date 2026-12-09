@@ -692,15 +692,11 @@ class TestAgentEndAsync(HookTestCase):
         self.wait_agent_end()
         return json.loads(seen.read_text(encoding="utf-8"))
 
-    def test_answer_skips_reasoning_and_check_only_message(self):
+    def test_answer_skips_check_only_message_and_ignores_reasoning(self):
         check = "[FINAL CHECK]\n- Goal: g\n- Status: SUCCESS\n- Evidence: e"
         payload = self._answer(
             [
-                Message(
-                    role="assistant",
-                    content="Thinking hard. The answer is 4.",
-                    reasoning="Thinking hard. ",
-                ),
+                Message(role="assistant", content="The answer is 4.", reasoning="Thinking hard."),
                 Message(role="assistant", content=check),
             ],
             raw=check,  # what the loop returns for a supervised run

@@ -100,6 +100,16 @@ class TestConfigFile(unittest.TestCase):
             self.assertIs(settings["stream"], False)
             self.assertEqual(settings["model"], config.DEFAULT_LLM["model"])
 
+    def test_reasoning_replay_default_and_override(self):
+        """reasoning_replay defaults to False; the config file can enable it."""
+        self.assertIs(config.DEFAULT_LLM["reasoning_replay"], False)
+        settings = config.load_llm_config("/no/such/file.json")
+        self.assertIs(settings["reasoning_replay"], False)
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "config.json"
+            p.write_text('{"llm": {"reasoning_replay": true}}', encoding="utf-8")
+            self.assertIs(config.load_llm_config(p)["reasoning_replay"], True)
+
     def test_env_still_wins(self):
         with tempfile.TemporaryDirectory() as d:
             p = Path(d) / "config.json"
@@ -502,6 +512,7 @@ class TestSubagentLlmConfig(unittest.TestCase):
         "timeout": 600.0,
         "reasoning_effort": "high",
         "stream": True,
+        "reasoning_replay": True,
     }
 
     def test_inherits_main_when_unset(self):
@@ -533,6 +544,40 @@ class TestSubagentLlmConfig(unittest.TestCase):
         self.assertEqual(sub["timeout"], 30.0)
         self.assertEqual(sub["temperature"], main["temperature"])
         self.assertEqual(sub["stream"], main["stream"])
+
+    def test_reasoning_replay_override_and_inheritance(self):
+        """subagent_llm.reasoning_replay overrides the main value; when
+        unset it inherits the main setting."""
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "config.json"
+            p.write_text(
+                '{"llm": {"reasoning_replay": true}, "subagent_llm": {"reasoning_replay": false}}',
+                encoding="utf-8",
+            )
+            main = config.load_llm_config(p)
+            sub = config.load_subagent_llm_config(p, main=main)
+        self.assertIs(main["reasoning_replay"], True)
+        self.assertIs(sub["reasoning_replay"], False)
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "config.json"
+            p.write_text('{"llm": {"reasoning_replay": true}}', encoding="utf-8")
+            main = config.load_llm_config(p)
+            sub = config.load_subagent_llm_config(p, main=main)
+        self.assertIs(sub["reasoning_replay"], True)
+        # a referenced models profile wins over explicit subagent_llm keys
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "config.json"
+            p.write_text(
+                '{"llm": {"reasoning_replay": false},'
+                ' "models": {"glm": {"model": "glm-4.7", "reasoning_replay": true}},'
+                ' "subagent_llm": {"profile": "glm", "reasoning_replay": false}}',
+                encoding="utf-8",
+            )
+            main = config.load_llm_config(p)
+            sub = config.load_subagent_llm_config(p, main=main)
+            overrides = config.load_subagent_overrides(p)
+        self.assertIs(sub["reasoning_replay"], True)
+        self.assertIs(overrides["reasoning_replay"], True)
 
     def test_env_wins_over_file(self):
         with tempfile.TemporaryDirectory() as d:

@@ -38,10 +38,12 @@ class RecClient:
         max_tokens=None,
         reasoning_effort=None,
         on_delta=None,
+        on_reasoning_delta=None,
         stream=True,
         cancel_check=None,
         on_retry=None,
         supports_image_input=False,
+        reasoning_replay=False,
     ):
         self.n += 1
         self.sent.append([m.to_api() for m in messages])

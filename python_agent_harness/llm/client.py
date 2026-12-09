@@ -20,7 +20,7 @@ import time
 import uuid
 from collections.abc import Callable, Iterator
 from pathlib import Path
-from typing import Any, Protocol, runtime_checkable
+from typing import Any, NamedTuple, Protocol, runtime_checkable
 
 import httpx
 
@@ -31,9 +31,26 @@ from ..core.models import (
     ToolCall,
     ToolSpec,
     Usage,
+    api_safe,
     extract_reasoning,
 )
 from ..session import config
+
+
+class ReplayConfig(NamedTuple):
+    """Per-provider reasoning-replay strategy for the outbound payload.
+
+    ``should_replay`` gates replay at all; ``field_name`` is the key the
+    provider reads on assistant messages; ``extra_payload`` is merged
+    into the top-level request body.
+    """
+
+    should_replay: bool
+    field_name: str
+    extra_payload: dict[str, Any]
+
+
+_NO_REPLAY = ReplayConfig(False, "", {})
 
 
 @runtime_checkable
@@ -79,11 +96,13 @@ class LLMClient(Protocol):
         max_tokens: int | None = ...,
         reasoning_effort: str | None = ...,
         on_delta: Callable[[str], None] | None = ...,
+        on_reasoning_delta: Callable[[str], None] | None = ...,
         on_tool_call: Callable[[str, str, str], None] | None = ...,
         stream: bool = ...,
         cancel_check: Callable[[], bool] | None = ...,
         on_retry: Callable[[], None] | None = ...,
         supports_image_input: bool = ...,
+        reasoning_replay: bool = ...,
     ) -> tuple[Message, Usage]: ...
 
     def chat_sync(
@@ -237,6 +256,8 @@ def _log_llm_interaction(
         messages = list(payload.get("messages", []))
 
         resp: dict[str, Any] = {"role": "assistant"}
+        if response_msg.reasoning:
+            resp["reasoning_content"] = response_msg.reasoning
         if response_msg.text():
             resp["content"] = response_msg.text()
         if response_msg.tool_calls:
@@ -255,12 +276,13 @@ def _log_llm_interaction(
             ]
         messages.append(resp)
 
+        # every request field (thinking, temperature, ...) as sent, so the
+        # log reproduces the actual request; only messages gain the reply
         body: dict[str, Any] = {
             "model": payload.get("model", ""),
             "messages": messages,
         }
-        if payload.get("tools"):
-            body["tools"] = payload["tools"]
+        body.update((k, v) for k, v in payload.items() if k not in body and v not in (None, []))
 
         marker: dict[str, Any] = {
             "python-agent-harness": "request body",
@@ -696,6 +718,50 @@ class Client:
     def _url(self) -> str:
         return f"{self.base_url}/chat/completions"
 
+    def _replay_config(
+        self,
+        reasoning_replay: bool,
+        tools: list[ToolSpec] | None,
+    ) -> ReplayConfig:
+        """Provider-specific reasoning-replay strategy for the payload.
+
+        DeepSeek: reasoning_content is only used when the request carries
+        ``tools``; without them echoing it would only cost tokens.
+
+        GLM (Z.ai "preserved thinking"): every prior turn's reasoning is
+        honored, but only with ``thinking.clear_thinking = false``.
+        """
+        if not reasoning_replay:
+            return _NO_REPLAY
+        model = self.model.lower()
+        if "deepseek" in model:
+            return ReplayConfig(bool(tools), "reasoning_content", {})
+        if "glm" in model:
+            extra = {"thinking": {"type": "enabled", "clear_thinking": False}}
+            return ReplayConfig(True, "reasoning_content", extra)
+        return _NO_REPLAY
+
+    def replayed_reasoning(
+        self,
+        messages: list[Message],
+        tools: list[ToolSpec] | None,
+        reasoning_replay: bool,
+    ) -> tuple[str, dict[int, str]]:
+        """(field name, {message index: reasoning}) the payload will echo.
+
+        Shared by ``_payload`` and the context-ratio estimator, so the
+        estimate counts exactly what is sent.
+        """
+        rc = self._replay_config(reasoning_replay, tools)
+        if not rc.should_replay:
+            return "", {}
+        replay = {
+            i: api_safe(m.reasoning)
+            for i, m in enumerate(messages)
+            if m.role == "assistant" and isinstance(m.reasoning, str) and m.reasoning
+        }
+        return rc.field_name, replay
+
     def _payload(
         self,
         messages: list[Message],
@@ -706,10 +772,15 @@ class Client:
         system: str | None = None,
         reasoning_effort: str | None = None,
         supports_image_input: bool = False,
+        reasoning_replay: bool = False,
     ) -> dict[str, Any]:
         if not supports_image_input:
             messages = [_strip_image_parts(m) for m in messages]
         msgs = [m.to_api() for m in messages]
+        # content is answer-only, so replayed reasoning goes in its own field
+        field_name, replay = self.replayed_reasoning(messages, tools, reasoning_replay)
+        for i, reasoning in replay.items():
+            msgs[i][field_name] = reasoning
         if system:
             msgs = [{"role": "system", "content": system}] + msgs
         payload: dict[str, Any] = {
@@ -727,6 +798,7 @@ class Client:
             payload["max_tokens"] = max_tokens
         if reasoning_effort is not None:
             payload["reasoning_effort"] = reasoning_effort
+        payload.update(self._replay_config(reasoning_replay, tools).extra_payload)
         return payload
 
     # -- chat --------------------------------------------------------------
@@ -739,20 +811,22 @@ class Client:
         max_tokens: int | None = None,
         reasoning_effort: str | None = None,
         on_delta: Callable[[str], None] | None = None,
+        on_reasoning_delta: Callable[[str], None] | None = None,
         on_tool_call: Callable[[str, str, str], None] | None = None,
         stream: bool = True,
         cancel_check: Callable[[], bool] | None = None,
         on_retry: Callable[[], None] | None = None,
         supports_image_input: bool = False,
+        reasoning_replay: bool = False,
     ) -> tuple[Message, Usage]:
         """Send a chat request, return (assistant msg, usage).
 
         With ``stream`` True (default) the response is streamed: on_delta
-        is invoked with each text chunk as it arrives and on_tool_call
-        (name, id, json_fragment) with each tool-call fragment.  With
-        ``stream`` False a single non-streaming POST is used; both
-        callbacks fire once per text/tool-call with the complete values,
-        so callers (agent loop, TUI) behave identically either way.
+        gets each answer chunk, on_reasoning_delta each reasoning chunk
+        (never merged into ``content``), and on_tool_call (name, id,
+        json_fragment) each tool-call fragment.  With ``stream`` False a
+        single non-streaming POST is used and each callback fires once
+        with the complete value, so callers behave identically either way.
 
         Transient failures (HTTP 429 / 5xx, connection errors) are
         retried with exponential backoff + jitter up to ``retry_max``
@@ -778,6 +852,7 @@ class Client:
             system=system,
             reasoning_effort=reasoning_effort,
             supports_image_input=supports_image_input,
+            reasoning_replay=reasoning_replay,
         )
         # a fresh turn may retry connection errors even if a previous
         # in-flight request was aborted (see abort/_aborted)
@@ -795,6 +870,13 @@ class Client:
                 # transport error and pointlessly re-send the request
                 with contextlib.suppress(Exception):  # streaming UI is best effort
                     on_delta(chunk)
+
+        def wrap_reasoning_delta(chunk: str) -> None:
+            nonlocal emitted
+            emitted = True
+            if on_reasoning_delta:
+                with contextlib.suppress(Exception):  # streaming UI is best effort
+                    on_reasoning_delta(chunk)
 
         def wrap_tool_call(name: str, call_id: str, fragment: str) -> None:
             nonlocal emitted
@@ -820,11 +902,16 @@ class Client:
             try:
                 if stream:
                     content_parts, reasoning_parts, tc_index = self._stream_response(
-                        payload, wrap_delta, wrap_tool_call, usage, cancel_check
+                        payload,
+                        wrap_delta,
+                        wrap_reasoning_delta,
+                        wrap_tool_call,
+                        usage,
+                        cancel_check,
                     )
                 else:
                     content_parts, reasoning_parts, tc_index = self._sync_response(
-                        payload, wrap_delta, wrap_tool_call, usage
+                        payload, wrap_delta, wrap_reasoning_delta, wrap_tool_call, usage
                     )
                 break
             except RetryableApiError as e:
@@ -950,6 +1037,7 @@ class Client:
         self,
         payload: dict[str, Any],
         on_delta: Callable[[str], None] | None,
+        on_reasoning_delta: Callable[[str], None] | None,
         on_tool_call: Callable[[str, str, str], None] | None,
         usage: Usage,
         cancel_check: Callable[[], bool] | None = None,
@@ -958,10 +1046,12 @@ class Client:
 
         Returns (content parts, reasoning parts, tool-call index) with
         the same shape as `_sync_response`, so `chat()` assembles the
-        final message identically for both modes.  ``cancel_check`` is
-        polled per SSE line: a cancel that ``abort`` could not deliver
-        as a socket error (the request opened just after it) still
-        stops the stream at the next line.
+        final message identically for both modes.  Reasoning goes only to
+        ``on_reasoning_delta``, never into the content parts, so
+        ``content`` stays answer-only.  ``cancel_check`` is polled per
+        SSE line: a cancel that ``abort`` could not deliver as a socket
+        error (the request opened just after it) still stops the stream
+        at the next line.
         """
         content_parts: list[str] = []
         reasoning_parts: list[str] = []
@@ -1011,10 +1101,9 @@ class Client:
                         on_delta(delta["content"])
                 reasoning = extract_reasoning(delta)
                 if reasoning:
-                    content_parts.append(reasoning)
                     reasoning_parts.append(reasoning)
-                    if on_delta:
-                        on_delta(reasoning)
+                    if on_reasoning_delta:
+                        on_reasoning_delta(reasoning)
                 for tc in delta.get("tool_calls") or []:
                     self._absorb_tool_call(
                         tc_index, self._slot_for(tc_index, tc, 0), tc, on_tool_call
@@ -1025,15 +1114,17 @@ class Client:
         self,
         payload: dict[str, Any],
         on_delta: Callable[[str], None] | None,
+        on_reasoning_delta: Callable[[str], None] | None,
         on_tool_call: Callable[[str, str, str], None] | None,
         usage: Usage,
     ) -> tuple[list[str], list[str], dict[int, dict[str, Any]]]:
         """POST a non-streaming request and parse the single response.
 
         Returns the same shape as `_stream_response`; text deltas are
-        fired once with the complete values (reasoning first, mirroring
-        the streaming order), and tool-call arguments arrive as one
-        complete JSON string instead of fragments.
+        fired once with the complete values (reasoning first, as in
+        streaming), and tool-call
+        arguments arrive as one complete JSON string instead of
+        fragments.
         """
         resp = self._http.post(self._url(), headers=self._headers(stream=False), json=payload)
         if resp.status_code >= 400:
@@ -1069,9 +1160,8 @@ class Client:
         # mirror the streaming order: reasoning first, then the answer
         if reasoning:
             reasoning_parts.append(reasoning)
-            content_parts.append(reasoning)
-            if on_delta:
-                on_delta(reasoning)
+            if on_reasoning_delta:
+                on_reasoning_delta(reasoning)
         if content:
             content_parts.append(content)
             if on_delta:

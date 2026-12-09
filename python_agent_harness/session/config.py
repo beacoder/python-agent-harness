@@ -258,6 +258,7 @@ DEFAULT_LLM: dict = {
     "reasoning_effort": None,
     "stream": True,
     "supports_image_input": False,
+    "reasoning_replay": False,
 }
 
 # One directory or several; the config file accepts a string or a list.
@@ -284,6 +285,7 @@ DEFAULT_SUBAGENT_LLM: dict = {
     "reasoning_effort": None,
     "stream": None,
     "supports_image_input": None,
+    "reasoning_replay": None,
 }
 
 CONFIG_TEMPLATE_FILE = Path(__file__).parent / "config_template.json"
@@ -380,6 +382,7 @@ def load_llm_config(path: str | os.PathLike | None = None) -> dict:
         "reasoning_effort",
         "stream",
         "supports_image_input",
+        "reasoning_replay",
     ):
         if key in llm and llm[key] is not None:
             settings[key] = llm[key]
@@ -427,6 +430,7 @@ def load_subagent_overrides(path: str | os.PathLike | None = None) -> dict:
             "reasoning_effort",
             "stream",
             "supports_image_input",
+            "reasoning_replay",
         ):
             if key in profile and profile[key] is not None:
                 overrides[key] = profile[key]

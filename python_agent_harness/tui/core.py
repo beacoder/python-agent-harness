@@ -58,6 +58,7 @@ class Tui(RenderMixin, InputMixin, CommandMixin):
         self._controller = Controller(session)
         self.console = console or Console()
         self.stream_text = ""
+        self.reasoning_text = ""
         self.lock = threading.Lock()
         self.question: UiQuestion | None = None
         self.agent_running = False
@@ -138,6 +139,9 @@ class Tui(RenderMixin, InputMixin, CommandMixin):
     def on_delta(self, text: str) -> None:
         self._on_delta(text)
 
+    def on_reasoning_delta(self, text: str) -> None:
+        self._on_reasoning_delta(text)
+
     def on_notify(self, kind: str, data: Any = None) -> None:
         self._on_notify(kind, data)
 
@@ -164,6 +168,14 @@ class Tui(RenderMixin, InputMixin, CommandMixin):
         # display without waiting for the next fixed tick
         self._data_event.set()
 
+    def _on_reasoning_delta(self, text: str) -> None:
+        # own buffer so the live row can render it dim, apart from the answer
+        with self.lock:
+            self.reasoning_text += text
+            if len(self.reasoning_text) > 100_000:
+                self.reasoning_text = self.reasoning_text[-100_000:]
+        self._data_event.set()
+
     def _on_notify(self, kind: str, data: Any = None) -> None:
         if kind == "tool_start":
             # Tool execution is starting: clear the stale stream text (the
@@ -173,6 +185,7 @@ class Tui(RenderMixin, InputMixin, CommandMixin):
             label = ", ".join(names) if names else "tools"
             with self.lock:
                 self.stream_text = ""
+                self.reasoning_text = ""
                 self._current_tool = label
                 self.status = f" ⏳ {label}"
                 self._history_dirty = True
@@ -233,6 +246,7 @@ class Tui(RenderMixin, InputMixin, CommandMixin):
             # doesn't duplicate it on screen.
             with self.lock:
                 self.stream_text = ""
+                self.reasoning_text = ""
                 self.status = " connection lost — retrying"
         elif kind == "todos":
             # TodoWrite updated the task list: the cached history rows
@@ -261,6 +275,7 @@ class Tui(RenderMixin, InputMixin, CommandMixin):
             # row + history row) and eats the visible-row budget
             with self.lock:
                 self.stream_text = ""
+                self.reasoning_text = ""
                 self._history_dirty = True
         elif kind == "agent-switched":
             # /agent switched the profile: the status bar reads the
@@ -355,6 +370,7 @@ class Tui(RenderMixin, InputMixin, CommandMixin):
         for warning in handle.warnings:
             self.console.print(f"[yellow]warning: {safe_markup(warning)}[/yellow]")
         self.stream_text = ""
+        self.reasoning_text = ""
         self.status = " running"
         self._current_tool = ""
         # a superseded run's "hook ended" notifies are fenced off: never

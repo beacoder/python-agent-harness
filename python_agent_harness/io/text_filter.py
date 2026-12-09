@@ -243,24 +243,6 @@ def strip_final_check(text: str, floor: int = 0) -> str:
     return text[: _cut_end(text, m.start())]
 
 
-def strip_reasoning(text: str, reasoning: str) -> str:
-    """Remove the leading REASONING block from TEXT, or TEXT unchanged.
-
-    Reasoning content is streamed before the answer, so it forms the
-    leading part of the stored message content.  The TUI collapses it
-    to a marker once the stream is done, so it stops eating the
-    visible-row budget; the stored message is never modified.
-    """
-    if not reasoning:
-        return text
-    if text.startswith(reasoning):
-        return text[len(reasoning) :]
-    stripped = text.lstrip()
-    if stripped.startswith(reasoning):
-        return stripped[len(reasoning) :]
-    return text
-
-
 def is_mode_reminder_text(text: str) -> bool:
     """True for harness-injected plan/build mode reminders.
 

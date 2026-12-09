@@ -559,6 +559,13 @@ class AgentLoop:
             if not self._is_cancelled() and on_delta is not None:
                 on_delta(text)
 
+        def safe_reasoning_delta(text: str) -> None:
+            # same snapshot/cancel guards as safe_delta, on its own
+            # channel so the stored answer stays reasoning-free
+            on_reasoning_delta = session.on_reasoning_delta
+            if not self._is_cancelled() and on_reasoning_delta is not None:
+                on_reasoning_delta(text)
+
         try:
             # sub-agents are one-shot tasks: they must not see (or
             # call) parent-only tools — Agent (no nesting), Question
@@ -579,6 +586,7 @@ class AgentLoop:
                 reasoning_effort = session.reasoning_effort
                 stream = session.stream
                 supports_image_input = session.supports_image_input
+                reasoning_replay = session.reasoning_replay
             else:
                 client = self._client or session.subagent_client
                 temperature = session.subagent_temperature
@@ -586,6 +594,7 @@ class AgentLoop:
                 reasoning_effort = session.subagent_reasoning_effort
                 stream = session.subagent_stream
                 supports_image_input = session.subagent_supports_image_input
+                reasoning_replay = session.subagent_reasoning_replay
             assistant, usage = client.chat(
                 self.messages,
                 tools=tools if session.tools_enabled else None,
@@ -595,9 +604,11 @@ class AgentLoop:
                 reasoning_effort=reasoning_effort,
                 stream=stream,
                 supports_image_input=supports_image_input,
+                reasoning_replay=reasoning_replay,
                 # sub-agents must not stream into the parent's live
                 # stream row — their text is private until returned
                 on_delta=(safe_delta if self.top_level else None),
+                on_reasoning_delta=(safe_reasoning_delta if self.top_level else None),
                 # a connection error mid-stream discards the partial
                 # output and retries on a fresh client: tell the TUI to
                 # clear the partial text and show that the request is

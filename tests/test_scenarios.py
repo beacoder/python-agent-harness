@@ -60,10 +60,12 @@ class ScriptedClient:
         max_tokens=None,
         reasoning_effort=None,
         on_delta=None,
+        on_reasoning_delta=None,
         stream=True,
         cancel_check=None,
         on_retry=None,
         supports_image_input=False,
+        reasoning_replay=False,
     ):
         self.calls.append([m.to_api() for m in messages])
         if not self.script:

@@ -225,6 +225,9 @@ class HeadlessView:
     def on_delta(self, text: str) -> None:
         pass
 
+    def on_reasoning_delta(self, text: str) -> None:
+        pass
+
     def on_notify(self, kind: str, data: Any = None) -> None:
         if kind == "tool_start":
             names = data if isinstance(data, list) else []
@@ -466,6 +469,11 @@ class JsonlView(HeadlessView):
         chunk = self._deltas.feed(text)
         if chunk:
             self._emit({"type": "delta", "text": chunk})
+
+    def on_reasoning_delta(self, text: str) -> None:
+        # Wire-compatible with the pre-split stream: reasoning rides the
+        # same `delta` events ahead of the answer; `result` stays answer-only.
+        self.on_delta(text)
 
     def _flush_deltas(self) -> None:
         """Release the delta stream's held tail and end the message."""

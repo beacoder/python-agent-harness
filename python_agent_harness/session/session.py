@@ -84,12 +84,14 @@ class Session:
         reasoning_effort: str | None = None,
         stream: bool = True,
         supports_image_input: bool = False,
+        reasoning_replay: bool = False,
         subagent_client: LLMClient | None = None,
         subagent_temperature: float | None = None,
         subagent_max_tokens: int | None = None,
         subagent_reasoning_effort: str | None = None,
         subagent_stream: bool | None = None,
         subagent_supports_image_input: bool | None = None,
+        subagent_reasoning_replay: bool | None = None,
         tool_names: list[str] | None = None,
         registry: Registry | None = None,
         context_paths: config.PathsArg = None,
@@ -113,6 +115,7 @@ class Session:
         self.reasoning_effort = reasoning_effort
         self.stream = stream
         self.supports_image_input = supports_image_input
+        self.reasoning_replay = reasoning_replay
         self.tools_enabled = True
         self.alive = True
         # Materialized once: these are re-read on every /agent, /help and
@@ -144,6 +147,7 @@ class Session:
             "reasoning_effort": subagent_reasoning_effort,
             "stream": subagent_stream,
             "supports_image_input": subagent_supports_image_input,
+            "reasoning_replay": subagent_reasoning_replay,
         }
         self._apply_subagent_inheritance()
 
@@ -251,6 +255,9 @@ class Session:
 
         # TUI hooks (overridden by the UI)
         self.on_delta: Callable[[str], None] | None = None
+        # reasoning stream (the model's chain of thought), kept apart
+        # from on_delta; None when no view wants it
+        self.on_reasoning_delta: Callable[[str], None] | None = None
         self.log_fn: Callable[[str], None] | None = None
         self.notify_fn: Callable[[str, Any], None] | None = None
         self.confirm_fn: Callable[[str], bool] | None = None
@@ -827,11 +834,9 @@ class Session:
         session (guarded by store.title / title_pending); on success the
         session file is renamed to <title>_<TS>.md.
 
-        Reasoning models answer with a reasoning preamble; the client
-        merges it ahead of the real answer, so it is stripped here or
-        the first 50 chars of the reasoning would become the session
-        name.  The session temperature is passed so the title request
-        matches the buffer settings instead of the API default.
+        The client keeps reasoning out of ``content``, so ``text()`` is
+        the title alone.  The session temperature is passed so the title
+        request matches the buffer settings instead of the API default.
         """
         store = self.store
         claim = store.begin_title_request()
@@ -848,7 +853,7 @@ class Session:
                 system=system,
                 temperature=self.temperature,
             )
-            title = resp.text_without_reasoning()
+            title = resp.text()
             if title:
                 store.apply_title(title, generation)
                 if self.store.title:
@@ -1010,6 +1015,11 @@ class Session:
             if overrides["supports_image_input"] is None
             else overrides["supports_image_input"]
         )
+        self.subagent_reasoning_replay = (
+            self.reasoning_replay
+            if overrides["reasoning_replay"] is None
+            else overrides["reasoning_replay"]
+        )
 
     def switch_model(self, name: str) -> tuple[bool, str]:
         """Switch to a named LLM profile.
@@ -1048,6 +1058,7 @@ class Session:
             "reasoning_effort": self.reasoning_effort,
             "stream": self.stream,
             "supports_image_input": self.supports_image_input,
+            "reasoning_replay": self.reasoning_replay,
         }
         for key, val in current.items():
             merged.setdefault(key, val)
@@ -1062,6 +1073,7 @@ class Session:
                 "reasoning_effort",
                 "stream",
                 "supports_image_input",
+                "reasoning_replay",
             ):
                 if key in profile and profile[key] is not None:
                     merged[key] = profile[key]
@@ -1079,6 +1091,7 @@ class Session:
         self.reasoning_effort = merged["reasoning_effort"]
         self.stream = merged["stream"]
         self.supports_image_input = merged["supports_image_input"]
+        self.reasoning_replay = merged["reasoning_replay"]
         # the sub-agent inherits these unless subagent_llm overrode them
         self._apply_subagent_inheritance()
         return True, f"switched to {name} ({self.model})"
@@ -1196,7 +1209,7 @@ class Session:
         system = read_prompt_file("summary.md")
         try:
             resp, _ = self.client.chat_sync([Msg(role="user", content=conversation)], system=system)
-            summary = resp.text_without_reasoning()
+            summary = resp.text()
         except Exception as e:  # noqa: BLE001
             return f"Summary failed: {e}"
         if not summary:

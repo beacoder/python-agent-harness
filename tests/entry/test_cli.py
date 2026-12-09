@@ -220,6 +220,7 @@ class TestMakeSessionPromptDefaults(unittest.TestCase):
             self.assertIs(session.subagent_max_tokens, session.max_tokens)
             self.assertIs(session.subagent_reasoning_effort, session.reasoning_effort)
             self.assertIs(session.subagent_stream, session.stream)
+            self.assertIs(session.subagent_reasoning_replay, session.reasoning_replay)
         finally:
             session.close()
 
@@ -231,7 +232,7 @@ class TestMakeSessionPromptDefaults(unittest.TestCase):
         cfg_path.write_text(
             '{"llm": {"base_url": "https://main.example/v1",'
             ' "api_key": "sk-main", "model": "main-model",'
-            ' "reasoning_effort": "high"},'
+            ' "reasoning_effort": "high", "reasoning_replay": true},'
             ' "subagent_llm": {"base_url": "https://sub.example/v1",'
             ' "api_key": "sk-sub", "model": "cheap-model"}}',
             encoding="utf-8",
@@ -246,6 +247,7 @@ class TestMakeSessionPromptDefaults(unittest.TestCase):
             self.assertEqual(session.subagent_client.api_key, "sk-sub")
             # per-request options unset in subagent_llm inherit main
             self.assertEqual(session.subagent_reasoning_effort, "high")
+            self.assertIs(session.subagent_reasoning_replay, True)
             self.assertIs(session.subagent_stream, session.stream)
         finally:
             session.close()
@@ -611,6 +613,25 @@ class TestServeBudgetResolution(unittest.TestCase):
         out = buf.getvalue()
         self.assertIn("headless: max_rounds=3, timeout=30.0s", out)
         self.assertIn("serve: max_rounds=40, timeout=900.0s (per run)", out)
+
+    def test_config_command_reports_image_input_and_reasoning_replay(self):
+        import io
+        from contextlib import redirect_stdout
+
+        path = self._config(
+            '{"llm": {"supports_image_input": true, "reasoning_replay": true},'
+            ' "subagent_llm": {"supports_image_input": false, "reasoning_replay": false}}'
+        )
+        args = cli.build_parser().parse_args(["config", "--path", path])
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            cli.cmd_config(args)
+        out = buf.getvalue()
+        self.assertIn("supports_image_input: True", out)
+        self.assertIn("reasoning_replay: True", out)
+        # subagent_llm line
+        self.assertIn("supports_image_input=False", out)
+        self.assertIn("reasoning_replay=False", out)
 
     def test_config_command_reports_unlimited(self):
         args = cli.build_parser().parse_args(["config", "--path", "/no/such/config.json"])

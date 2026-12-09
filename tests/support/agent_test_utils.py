@@ -71,11 +71,13 @@ class FakeClient:
         max_tokens=None,
         reasoning_effort=None,
         on_delta=None,
+        on_reasoning_delta=None,
         on_tool_call=None,
         stream=True,
         cancel_check=None,
         on_retry=None,
         supports_image_input=False,
+        reasoning_replay=False,
     ):
         self.calls.append([m.to_api() for m in messages])
         self.kwargs.append(
@@ -87,6 +89,8 @@ class FakeClient:
                 "reasoning_effort": reasoning_effort,
                 "stream": stream,
                 "cancel_check": cancel_check,
+                "reasoning_replay": reasoning_replay,
+                "on_reasoning_delta": on_reasoning_delta,
             }
         )
         if not self.script:

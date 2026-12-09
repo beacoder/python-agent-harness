@@ -174,7 +174,7 @@ class ViewWiringTests(unittest.TestCase):
     straggler emit into the next run's stream.
     """
 
-    CALLBACKS = ("on_delta", "notify_fn", "log_fn", "confirm_fn", "ask_fn")
+    CALLBACKS = ("on_delta", "on_reasoning_delta", "notify_fn", "log_fn", "confirm_fn", "ask_fn")
 
     def _view(self):
         view = mock.Mock()
@@ -193,6 +193,7 @@ class ViewWiringTests(unittest.TestCase):
         view = self._view()
         controller.attach_view(view)
         self.assertIs(session.on_delta, view.on_delta)
+        self.assertIs(session.on_reasoning_delta, view.on_reasoning_delta)
         self.assertIs(session.notify_fn, view.on_notify)
         self.assertIs(session.log_fn, view.on_log)
         self.assertIs(session.confirm_fn, view.confirm)

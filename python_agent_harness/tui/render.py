@@ -29,7 +29,7 @@ from rich.text import Text
 
 from ..core.models import ImagePart, api_safe, display_args
 from ..io.diffrender import render_diff
-from ..io.text_filter import is_mode_reminder_text, strip_final_check, strip_reasoning
+from ..io.text_filter import is_mode_reminder_text, strip_final_check
 from ..prompts import RESERVED_AGENT_NAME
 from ..session import config
 
@@ -258,7 +258,6 @@ def _image_indicator(msg: Any) -> str:
 # shared with the headless view (python_agent_harness.io.text_filter); the
 # underscore-prefixed names are kept for existing importers
 _strip_final_check = strip_final_check
-_strip_reasoning = strip_reasoning
 
 
 class ToolRow(Text):
@@ -293,7 +292,7 @@ class RenderMixin:
     """Rendering methods for the TUI.
 
     Expects the host class to provide: ``_controller``, ``console``,
-    ``stream_text``, ``lock``, ``question``, ``agent_running``,
+    ``stream_text``, ``reasoning_text``, ``lock``, ``question``, ``agent_running``,
     ``status``, ``_current_tool``, ``round_start``, ``round_user_text``,
     ``_data_event``, ``_history_cache``, ``_history_dirty``,
     ``_round_times``, ``_run_start``.
@@ -303,6 +302,7 @@ class RenderMixin:
         _controller: Controller
         console: Console
         stream_text: str
+        reasoning_text: str
         lock: threading.Lock
         question: UiQuestion | None
         agent_running: bool
@@ -508,20 +508,11 @@ class RenderMixin:
                         )
                     )
             elif m.role == "assistant":
-                body = text
-                collapsed_reasoning = False
-                if isinstance(m.reasoning, str) and m.reasoning:
-                    stripped = _strip_reasoning(body, sanitize_terminal(m.reasoning))
-                    if stripped != body:
-                        body = stripped
-                        collapsed_reasoning = True
-                body = _strip_final_check(body)
+                body = _strip_final_check(text)
                 if not full:
                     body = _tail_lines(body, 12)
-                if collapsed_reasoning:
-                    # the reasoning streamed live while it was being
-                    # produced; once it is done it collapses to a marker
-                    # so it doesn't eat the visible-row budget
+                if isinstance(m.reasoning, str) and m.reasoning:
+                    # reasoning is kept out of content; a marker shows it happened
                     rows.append(Text("reasoning ...", style="dim"))
                 if m.tool_calls:
                     for tc in m.tool_calls:
@@ -786,9 +777,14 @@ class RenderMixin:
         return list(cache)
 
     def _stream_row(self, lines: int | None = None) -> Text | None:
-        """Live stream row (cheap Text, tail-capped to LINES lines)."""
+        """Live stream row (cheap Text, tail-capped to LINES lines).
+
+        Reasoning shows dim while it is the only output; once answer text
+        arrives it collapses to the same marker history uses.
+        """
         with self.lock:
             stream = self.stream_text
+            reasoning = getattr(self, "reasoning_text", "")
         cap = self._visible_row_cap()
         width = getattr(self.console, "width", None) or 80
         if lines is None:
@@ -805,10 +801,20 @@ class RenderMixin:
         if len(stream) > window:
             stream = stream[-window:]
         if not stream:
-            return None
-        preview = _tail_lines(stream, lines)
-        preview = _tail_chars(preview, lines * max(1, width))
-        row = Text(f"assistant: {preview}", style=ASSISTANT_STYLE)
+            if not reasoning:
+                return None
+            reasoning = reasoning[-window:]
+            if needs_sanitize(reasoning):
+                reasoning = sanitize_terminal(reasoning)
+            preview = _tail_chars(_tail_lines(reasoning, lines), lines * max(1, width))
+            row = Text(f"reasoning: {preview}", style="dim")
+        else:
+            preview = _tail_lines(stream, lines - 1 if reasoning else lines)
+            preview = _tail_chars(preview, lines * max(1, width))
+            row = Text(style=ASSISTANT_STYLE)
+            if reasoning:
+                row.append("reasoning ...\n", style="dim")
+            row.append(f"assistant: {preview}")
         # blinking block cursor, 2 Hz phase (same clock as the spinner)
         if int(time.time() * 2) % 2 == 0:
             row.append("▍")

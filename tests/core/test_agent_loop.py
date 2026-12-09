@@ -715,6 +715,74 @@ class TestAgentLoop(unittest.TestCase):
         self.assertIn("Compacted Summary", loop.messages[0].text())
         self.assertTrue(any("Compacted Summary" in m.text() for m in loop.messages))
 
+    def test_context_estimate_counts_replayed_reasoning(self):
+        """With reasoning_replay on, the estimator sees the reasoning the
+        client will echo back, so compaction is not triggered late."""
+        from python_agent_harness.llm.client import Client
+
+        session = RecordingSession()
+        client = Client(base_url="http://x/v1", api_key="k", model="deepseek-chat")
+        self.addCleanup(client.close)
+        session.client = client
+        msgs = [
+            Message(role="user", content="task"),
+            Message(
+                role="assistant",
+                content="",
+                reasoning="R" * 40,
+                tool_calls=[ToolCall(id="1", name="Read", arguments="{}")],
+            ),
+            Message(role="tool", content="data", tool_call_id="1", name="Read"),
+        ]
+        seen = []
+
+        def fake_estimate(system, api_msgs, tools):
+            seen.append([m.get("reasoning_content") for m in api_msgs])
+            return 1
+
+        loop = AgentLoop(session, messages=msgs)
+        for replay in (False, True):
+            session.reasoning_replay = replay
+            loop._context_manager.update_context_ratio(fake_estimate, lambda m: 1000)
+        self.assertEqual(seen[0], [None, None, None])
+        self.assertEqual(seen[1], [None, "R" * 40, None])
+
+    def test_context_ratio_grows_with_replayed_reasoning(self):
+        """End to end with the real estimator: replay raises the ratio by
+        the echoed reasoning, so compaction triggers on time."""
+        from python_agent_harness.core.token_estimator import (
+            context_window_for,
+            estimate_payload_tokens,
+        )
+        from python_agent_harness.llm.client import Client
+
+        session = RecordingSession()
+        # explicit nonexistent config: never read the developer's real one
+        client = Client(
+            base_url="http://x/v1",
+            api_key="k",
+            model="glm-4.7",
+            config_path="/no/such/config.json",
+        )
+        self.addCleanup(client.close)
+        session.client = client
+        msgs = [
+            Message(role="user", content="task"),
+            Message(role="assistant", content="ok", reasoning="deliberating " * 500),
+            Message(role="user", content="next"),
+        ]
+        loop = AgentLoop(session, messages=msgs)
+        ratios = []
+        for replay in (False, True):
+            session.reasoning_replay = replay
+            session.calibrator.reset()
+            loop._context_manager.update_context_ratio(estimate_payload_tokens, context_window_for)
+            ratios.append(session.context_ratio)
+        from python_agent_harness.core.token_estimator import estimate_tokens
+
+        added = (ratios[1] - ratios[0]) * client.context_window
+        self.assertAlmostEqual(added, estimate_tokens(msgs[1].reasoning), delta=5)
+
     def test_compaction_that_cannot_shrink_does_not_loop(self):
         """Regression: compaction keeps every user prompt verbatim, so
         when the irreducible context alone exceeds CONTEXT_TRIGGER (a
@@ -1022,6 +1090,43 @@ class TestAgentLoop(unittest.TestCase):
         last_call = session.client.kwargs[-1]
         self.assertIsNone(last_call.get("reasoning_effort"))
 
+    def test_reasoning_replay_reaches_client(self):
+        session = RecordingSession()
+        session.tools_enabled = False
+        session.reasoning_replay = True
+        session.client.script = ["ok"]
+        loop = AgentLoop(session, messages=[Message(role="user", content="hi")])
+        loop.run()
+        self.assertIs(session.client.kwargs[-1].get("reasoning_replay"), True)
+
+    def test_reasoning_replay_defaults_false(self):
+        session = RecordingSession()
+        session.tools_enabled = False
+        session.client.script = ["ok"]
+        loop = AgentLoop(session, messages=[Message(role="user", content="hi")])
+        loop.run()
+        self.assertIs(session.client.kwargs[-1].get("reasoning_replay"), False)
+
+    def test_reasoning_delta_reaches_client_top_level_only(self):
+        """The live reasoning channel is wired for top-level runs (the
+        parent's stream row) and suppressed for sub-agents (their text
+        is private until returned)."""
+        session = RecordingSession()
+        session.tools_enabled = False
+        session.client.script = ["ok"]
+        loop = AgentLoop(session, messages=[Message(role="user", content="hi")])
+        loop.run()
+        self.assertIsNotNone(session.client.kwargs[-1].get("on_reasoning_delta"))
+        session.client.script = ["ok"]
+        sub = AgentLoop(
+            session,
+            messages=[Message(role="user", content="hi")],
+            top_level=False,
+            client=session.client,
+        )
+        sub.run()
+        self.assertIsNone(session.client.kwargs[-1].get("on_reasoning_delta"))
+
     def test_stream_defaults_true_on_session_and_client(self):
         """Streaming is the default: the session opts in unless the
         config file (or --no-stream) says otherwise, and the loop must
@@ -1321,10 +1426,9 @@ class TestAgentLoop(unittest.TestCase):
         AgentLoop(session, messages=[Message(role="user", content="hi there")]).run()
         self.assertEqual(len(session.client.chat_sync_calls), 1)
 
-    def test_title_strips_reasoning_and_uses_session_temperature(self):
-        """Reasoning content merged by the client must not leak into the
-        title (it would become the first 50 chars of the session name),
-        and the title request must use the session temperature."""
+    def test_title_ignores_reasoning_and_uses_session_temperature(self):
+        """The title comes from the answer-only content (reasoning lives
+        in its own field), and the request uses the session temperature."""
         session = RecordingSession()
         session.tools_enabled = False
         session.client.script = ["bye"]
@@ -1337,10 +1441,7 @@ class TestAgentLoop(unittest.TestCase):
             return (
                 Message(
                     role="assistant",
-                    content=(
-                        "We need to generate a title for the conversation. "
-                        "Adding MCP support to agent harness"
-                    ),
+                    content="Adding MCP support to agent harness",
                     reasoning="We need to generate a title for the conversation.",
                 ),
                 Usage(),

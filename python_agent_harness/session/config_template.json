@@ -5,7 +5,8 @@
     "model": "deepseek-chat",
     "reasoning_effort": "medium",
     "stream": true,
-    "supports_image_input": false
+    "supports_image_input": false,
+    "reasoning_replay": false
   },
   "models": {
     "_comment": "Named LLM profiles for /model switching. Each entry is a full set of LLM settings (base_url, api_key, model, etc.). Use /model in the TUI to switch at runtime.",
@@ -37,7 +38,8 @@
     "timeout": null,
     "reasoning_effort": null,
     "stream": null,
-    "supports_image_input": null
+    "supports_image_input": null,
+    "reasoning_replay": null
   },
   "headless": {
     "_comment": "Optional server-side limits for unattended `headless` runs: 'max_rounds' caps LLM rounds (opt-in round budget) and 'timeout' caps wall-clock seconds. CLI --max-rounds/--timeout override these per call; values <= 0 or null disable. Unset = unlimited (interactive behavior).",

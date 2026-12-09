@@ -741,7 +741,7 @@ class TestTuiCommands(unittest.TestCase):
         started, release = threading.Event(), threading.Event()
 
         class _Resp:
-            def text_without_reasoning(self):
+            def text(self):
                 return "Stale-Title"
 
         def chat_sync(*a, **k):

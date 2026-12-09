@@ -130,6 +130,7 @@ def make_session(
         reasoning_effort=settings["reasoning_effort"],
         stream=effective_stream,
         supports_image_input=settings["supports_image_input"],
+        reasoning_replay=settings["reasoning_replay"],
         subagent_client=subagent_client,
         subagent_temperature=subagent_overrides.get("temperature"),
         subagent_max_tokens=subagent_overrides.get("max_tokens"),
@@ -138,6 +139,7 @@ def make_session(
             effective_stream if stream is not None else subagent_overrides.get("stream")
         ),
         subagent_supports_image_input=subagent_overrides.get("supports_image_input"),
+        subagent_reasoning_replay=subagent_overrides.get("reasoning_replay"),
         registry=registry,
         context_paths=paths.get("context_paths"),
         skill_paths=paths.get("skill_paths"),
@@ -315,6 +317,8 @@ def cmd_config(args: argparse.Namespace) -> int:
     print(f"max_tokens: {settings['max_tokens']}")
     print(f"reasoning_effort: {settings['reasoning_effort']}")
     print(f"stream: {settings['stream']}")
+    print(f"supports_image_input: {settings['supports_image_input']}")
+    print(f"reasoning_replay: {settings['reasoning_replay']}")
     print(f"timeout: {settings['timeout']}")
     for key, unset in (
         ("context_paths", "(default: <project>/contexts)"),
@@ -362,7 +366,10 @@ def cmd_config(args: argparse.Namespace) -> int:
         f"temperature={subagent_settings['temperature']} "
         f"max_tokens={subagent_settings['max_tokens']} "
         f"reasoning_effort={subagent_settings['reasoning_effort']} "
-        f"stream={subagent_settings['stream']} timeout={subagent_settings['timeout']}"
+        f"stream={subagent_settings['stream']} "
+        f"supports_image_input={subagent_settings['supports_image_input']} "
+        f"reasoning_replay={subagent_settings['reasoning_replay']} "
+        f"timeout={subagent_settings['timeout']}"
     )
     model_profiles = config.load_models_config(path)
     if model_profiles:

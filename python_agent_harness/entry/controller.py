@@ -59,8 +59,8 @@ def final_answer_text(session: Any) -> str:
     """The run's final assistant answer, TUI-filtered.
 
     Scans the session history backwards for the last assistant message
-    whose text survives the filters (reasoning preamble and the
-    trailing [FINAL CHECK] block).  Models following the
+    whose text survives the trailing [FINAL CHECK] filter (reasoning
+    is never part of ``content``).  Models following the
     task-completion rules often end with a SEPARATE assistant message
     holding only the [FINAL CHECK] block, so a check-only message
     strips to empty and must be skipped in favor of the real answer
@@ -82,7 +82,7 @@ def final_answer_text(session: Any) -> str:
             break
         if role != "assistant":
             continue
-        text = strip_final_check(msg.text_without_reasoning()).strip()
+        text = strip_final_check(msg.text()).strip()
         if text:
             # api_safe: the answer is written to stdout (headless prints it
             # verbatim; --json and serve JSON-encode it), and a lone
@@ -120,6 +120,7 @@ class Controller:
         responsible for any thread-safety its rendering requires.
         """
         self.session.on_delta = view.on_delta
+        self.session.on_reasoning_delta = view.on_reasoning_delta
         self.session.notify_fn = view.on_notify
         self.session.log_fn = view.on_log
         self.session.confirm_fn = view.confirm
@@ -135,6 +136,7 @@ class Controller:
         would otherwise be attributed to a different run.
         """
         self.session.on_delta = None
+        self.session.on_reasoning_delta = None
         self.session.notify_fn = None
         self.session.log_fn = None
         self.session.confirm_fn = None
@@ -444,9 +446,9 @@ class Controller:
     def _end_answer(self, seq: int, raw: str | None, status: RunStatus) -> str | None:
         """The ``answer`` for agent.end: what the user was shown.
 
-        The loop's raw result can carry the reasoning preamble, or be
-        only the [FINAL CHECK] block of a supervised run, so the current
-        run's answer is extracted like headless/serve do.  An ``error``
+        The loop's raw result can be only the [FINAL CHECK] block of a
+        supervised run, so the current run's answer is extracted like
+        headless/serve do.  An ``error``
         run reports its error text instead; a superseded run's history
         already belongs to the next run, so only its raw result (with
         the check block dropped) is available.

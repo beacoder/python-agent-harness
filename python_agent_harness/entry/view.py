@@ -89,6 +89,15 @@ class View(Protocol):
         """A chunk of streamed assistant text arrived."""
         ...
 
+    def on_reasoning_delta(self, text: str) -> None:
+        """A chunk of the model's chain of thought arrived.
+
+        Never part of the stored answer.  The TUI shows it dim in the
+        live row; JSONL/serve stream it as ordinary ``delta`` events
+        (unchanged wire format); plain headless drops it.
+        """
+        ...
+
     def on_notify(self, kind: str, data: Any = None) -> None:
         """A structured event (tool_start, tools, compact, error, ...)."""
         ...
