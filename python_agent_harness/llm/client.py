@@ -32,7 +32,7 @@ from ..core.models import (
     ToolSpec,
     Usage,
     api_safe,
-    extract_reasoning,
+    extract_reasoning_field,
 )
 from ..session import config
 
@@ -40,17 +40,16 @@ from ..session import config
 class ReplayConfig(NamedTuple):
     """Per-provider reasoning-replay strategy for the outbound payload.
 
-    ``should_replay`` gates replay at all; ``field_name`` is the key the
-    provider reads on assistant messages; ``extra_payload`` is merged
-    into the top-level request body.
+    ``should_replay`` gates replay; ``extra_payload`` is merged into the
+    request body.  The per-message key is not here: each message is
+    echoed under the field its reasoning arrived in.
     """
 
     should_replay: bool
-    field_name: str
     extra_payload: dict[str, Any]
 
 
-_NO_REPLAY = ReplayConfig(False, "", {})
+_NO_REPLAY = ReplayConfig(False, {})
 
 _MODEL_FAMILIES = ("deepseek", "glm", "qwen")
 
@@ -265,7 +264,7 @@ def _log_llm_interaction(
 
         resp: dict[str, Any] = {"role": "assistant"}
         if response_msg.reasoning:
-            resp["reasoning_content"] = response_msg.reasoning
+            resp[response_msg.reasoning_field or "reasoning_content"] = response_msg.reasoning
         if response_msg.text():
             resp["content"] = response_msg.text()
         if response_msg.tool_calls:
@@ -399,6 +398,7 @@ def _strip_image_parts(msg: Message) -> Message:
             tool_calls=msg.tool_calls,
             tool_call_id=msg.tool_call_id,
             reasoning=msg.reasoning,
+            reasoning_field=msg.reasoning_field,
             name=msg.name,
             injected=msg.injected,
         )
@@ -408,6 +408,7 @@ def _strip_image_parts(msg: Message) -> Message:
         tool_calls=msg.tool_calls,
         tool_call_id=msg.tool_call_id,
         reasoning=msg.reasoning,
+        reasoning_field=msg.reasoning_field,
         name=msg.name,
         injected=msg.injected,
     )
@@ -732,39 +733,42 @@ class Client:
         reasoning_replay: bool,
         tools: list[ToolSpec] | None,
     ) -> ReplayConfig:
-        """Provider-specific reasoning-replay strategy for the payload.
+        """Provider-specific reasoning-replay strategy.
 
-        Default (Qwen, ...): always echo ``reasoning_content``.
-        DeepSeek: only with ``tools`` (ignored otherwise, so pure cost).
-        GLM: always, plus ``thinking.clear_thinking = false``.
+        Default: always echo.  DeepSeek: only with ``tools``.  GLM: always,
+        plus ``thinking.clear_thinking = false``.  Qwen: always, plus
+        ``preserve_thinking = true``.
         """
         if not reasoning_replay:
             return _NO_REPLAY
         family = model_family(self.model)
         if family == "deepseek":
-            return ReplayConfig(bool(tools), "reasoning_content", {})
+            return ReplayConfig(bool(tools), {})
         if family == "glm":
             extra = {"thinking": {"type": "enabled", "clear_thinking": False}}
-            return ReplayConfig(True, "reasoning_content", extra)
-        return ReplayConfig(True, "reasoning_content", {})
+            return ReplayConfig(True, extra)
+        if family == "qwen":
+            return ReplayConfig(True, {"preserve_thinking": True})
+        return ReplayConfig(True, {})
 
     def replayed_reasoning(
         self,
         messages: list[Message],
         tools: list[ToolSpec] | None,
         reasoning_replay: bool,
-    ) -> tuple[ReplayConfig, dict[int, str]]:
-        """(replay config, {message index: reasoning}) the payload will echo.
+    ) -> tuple[ReplayConfig, dict[int, tuple[str, str]]]:
+        """(replay config, {message index: (reasoning, field)}) the payload will echo.
 
         Shared with the context-ratio estimator so it counts what is sent.
-        The ``ReplayConfig`` carries ``field_name`` and ``extra_payload``
-        so callers need not re-invoke ``_replay_config``.
         """
         rc = self._replay_config(reasoning_replay, tools)
         if not rc.should_replay:
             return _NO_REPLAY, {}
         replay = {
-            i: api_safe(m.reasoning)
+            i: (
+                api_safe(m.reasoning),
+                m.reasoning_field or "reasoning_content",
+            )
             for i, m in enumerate(messages)
             if m.role == "assistant" and isinstance(m.reasoning, str) and m.reasoning
         }
@@ -789,8 +793,8 @@ class Client:
         # replayed_reasoning is the single source of truth shared with the
         # context-ratio estimator so it counts exactly what is sent
         rc, replay = self.replayed_reasoning(messages, tools, reasoning_replay)
-        for i, reasoning in replay.items():
-            msgs[i][rc.field_name] = reasoning
+        for i, (reasoning, field) in replay.items():
+            msgs[i][field] = reasoning
         if system:
             msgs.insert(0, {"role": "system", "content": system})
         payload: dict[str, Any] = {
@@ -912,7 +916,12 @@ class Client:
                 raise RequestCancelled("request cancelled")
             try:
                 if stream:
-                    content_parts, reasoning_parts, tc_index = self._stream_response(
+                    (
+                        content_parts,
+                        reasoning_parts,
+                        reasoning_field,
+                        tc_index,
+                    ) = self._stream_response(
                         payload,
                         wrap_delta,
                         wrap_reasoning_delta,
@@ -921,7 +930,12 @@ class Client:
                         cancel_check,
                     )
                 else:
-                    content_parts, reasoning_parts, tc_index = self._sync_response(
+                    (
+                        content_parts,
+                        reasoning_parts,
+                        reasoning_field,
+                        tc_index,
+                    ) = self._sync_response(
                         payload, wrap_delta, wrap_reasoning_delta, wrap_tool_call, usage
                     )
                 break
@@ -1015,6 +1029,7 @@ class Client:
             content=content,
             tool_calls=tool_calls,
             reasoning="".join(reasoning_parts) or None,
+            reasoning_field=reasoning_field,
         )
         _log_llm_interaction(self.log_path, payload, msg, usage)
         return msg, usage
@@ -1052,20 +1067,16 @@ class Client:
         on_tool_call: Callable[[str, str, str], None] | None,
         usage: Usage,
         cancel_check: Callable[[], bool] | None = None,
-    ) -> tuple[list[str], list[str], dict[int, dict[str, Any]]]:
+    ) -> tuple[list[str], list[str], str | None, dict[int, dict[str, Any]]]:
         """POST a streaming request and accumulate SSE deltas.
 
-        Returns (content parts, reasoning parts, tool-call index) with
-        the same shape as `_sync_response`, so `chat()` assembles the
-        final message identically for both modes.  Reasoning goes only to
-        ``on_reasoning_delta``, never into the content parts, so
-        ``content`` stays answer-only.  ``cancel_check`` is polled per
-        SSE line: a cancel that ``abort`` could not deliver as a socket
-        error (the request opened just after it) still stops the stream
-        at the next line.
+        Returns (content parts, reasoning parts, reasoning field,
+        tool-call index).  Reasoning goes only to ``on_reasoning_delta``,
+        never into content.  ``cancel_check`` is polled per SSE line.
         """
         content_parts: list[str] = []
         reasoning_parts: list[str] = []
+        reasoning_field: str | None = None
         tc_index: dict[int, dict[str, Any]] = {}
 
         with self._http.stream(
@@ -1110,16 +1121,18 @@ class Client:
                     content_parts.append(delta["content"])
                     if on_delta:
                         on_delta(delta["content"])
-                reasoning = extract_reasoning(delta)
+                reasoning, field = extract_reasoning_field(delta)
                 if reasoning:
                     reasoning_parts.append(reasoning)
+                    if reasoning_field is None:
+                        reasoning_field = field
                     if on_reasoning_delta:
                         on_reasoning_delta(reasoning)
                 for tc in delta.get("tool_calls") or []:
                     self._absorb_tool_call(
                         tc_index, self._slot_for(tc_index, tc, 0), tc, on_tool_call
                     )
-        return content_parts, reasoning_parts, tc_index
+        return content_parts, reasoning_parts, reasoning_field, tc_index
 
     def _sync_response(
         self,
@@ -1128,7 +1141,7 @@ class Client:
         on_reasoning_delta: Callable[[str], None] | None,
         on_tool_call: Callable[[str, str, str], None] | None,
         usage: Usage,
-    ) -> tuple[list[str], list[str], dict[int, dict[str, Any]]]:
+    ) -> tuple[list[str], list[str], str | None, dict[int, dict[str, Any]]]:
         """POST a non-streaming request and parse the single response.
 
         Returns the same shape as `_stream_response`; text deltas are
@@ -1155,10 +1168,13 @@ class Client:
             usage.output_tokens = int(u.get("completion_tokens") or u.get("output_tokens") or 0)
         content_parts: list[str] = []
         reasoning_parts: list[str] = []
+        reasoning_field: str | None = None
         tc_index: dict[int, dict[str, Any]] = {}
         choice = (data.get("choices") or [{}])[0]
         msg = choice.get("message") or {}
-        reasoning = extract_reasoning(msg)
+        reasoning, field = extract_reasoning_field(msg)
+        if reasoning:
+            reasoning_field = field
         content = msg.get("content") or ""
         # some backends return content as a list of parts (multimodal);
         # normalize to plain text like Message.text() does, so the
@@ -1181,7 +1197,7 @@ class Client:
             # honor an explicit index when present (some backends mirror
             # the streaming shape); position is the fallback
             self._absorb_tool_call(tc_index, self._slot_for(tc_index, tc, i), tc, on_tool_call)
-        return content_parts, reasoning_parts, tc_index
+        return content_parts, reasoning_parts, reasoning_field, tc_index
 
     @staticmethod
     def _slot_for(

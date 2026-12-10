@@ -1099,6 +1099,7 @@ class Session:
         if model_family(self.model) != model_family(previous_model):
             for m in self.last_messages:
                 m.reasoning = None
+                m.reasoning_field = None
         return True, f"switched to {name} ({self.model})"
 
     def switch_agent(self, name: str) -> tuple[bool, str]:

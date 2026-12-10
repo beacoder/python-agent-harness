@@ -17,6 +17,7 @@ from python_agent_harness.core.models import (
     arg_repr,
     display_args,
     extract_reasoning,
+    extract_reasoning_field,
 )
 
 
@@ -37,6 +38,29 @@ class TestExtractReasoning(unittest.TestCase):
         self.assertEqual(extract_reasoning({"reasoning": [{"type": "text", "text": "x"}]}), "")
         self.assertEqual(extract_reasoning({"reasoning_content": None}), "")
         self.assertEqual(extract_reasoning({"reasoning": ""}), "")
+
+
+class TestExtractReasoningField(unittest.TestCase):
+    def test_reasoning_content_key(self):
+        self.assertEqual(
+            extract_reasoning_field({"reasoning_content": "mulling"}),
+            ("mulling", "reasoning_content"),
+        )
+
+    def test_reasoning_key(self):
+        self.assertEqual(
+            extract_reasoning_field({"reasoning": "mulling"}),
+            ("mulling", "reasoning"),
+        )
+
+    def test_reasoning_content_wins(self):
+        self.assertEqual(
+            extract_reasoning_field({"reasoning_content": "a", "reasoning": "b"}),
+            ("a", "reasoning_content"),
+        )
+
+    def test_missing(self):
+        self.assertEqual(extract_reasoning_field({"content": "x"}), ("", ""))
 
 
 class TestMessageText(unittest.TestCase):

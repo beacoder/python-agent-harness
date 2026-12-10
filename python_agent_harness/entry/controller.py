@@ -274,6 +274,7 @@ class Controller:
             # the next run starts from this history, not last_messages
             for m in self.conversation_history:
                 m.reasoning = None
+                m.reasoning_field = None
         return success, msg
 
     def switch_agent(self, name: str) -> tuple[bool, str]:

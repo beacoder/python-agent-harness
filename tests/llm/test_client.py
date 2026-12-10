@@ -65,6 +65,7 @@ class TestClientStreaming(unittest.TestCase):
         self.assertEqual("".join(reasoning_deltas), "thinking hard")
         self.assertEqual(msg.content, "Hello world")
         self.assertEqual(msg.reasoning, "thinking hard")
+        self.assertEqual(msg.reasoning_field, "reasoning_content")
         self.assertEqual(usage.input_tokens, 12)
         self.assertEqual(len(msg.tool_calls), 1)
         self.assertEqual(msg.tool_calls[0].id, "call_1")
@@ -102,6 +103,30 @@ class TestClientStreaming(unittest.TestCase):
         self.assertEqual("".join(reasoning_deltas), "thinking hard")
         self.assertEqual(msg.content, "Hello world")
         self.assertEqual(msg.reasoning, "thinking hard")
+        self.assertEqual(msg.reasoning_field, "reasoning")
+
+    def test_reasoning_field_round_trips_through_payload(self):
+        """Reasoning received under ``reasoning`` must be replayed under
+        ``reasoning`` — the provider reads back what it sent."""
+        fake_openai_server.reset_state()
+        fake_openai_server.STREAM_CHUNKS = [
+            {"choices": [{"delta": {"role": "assistant", "reasoning": "thinking"}}]},
+            {"choices": [{"delta": {"content": "Hello"}}]},
+            {"choices": [{"delta": {}}], "usage": {"prompt_tokens": 12, "completion_tokens": 3}},
+        ]
+        c = make_client()
+        try:
+            msg, _ = c.chat([Message(role="user", content="hi")])
+            payload = c._payload(
+                [Message(role="user", content="next"), msg],
+                tools=[ToolSpec(name="Read", description="read", parameters={"type": "object"})],
+                reasoning_replay=True,
+            )
+            self.assertEqual(payload["messages"][1]["reasoning"], "thinking")
+            self.assertNotIn("reasoning_content", payload["messages"][1])
+        finally:
+            c.close()
+            fake_openai_server.reset_state()
 
     def test_tool_call_null_index_does_not_merge_or_crash(self):
         """A chunk with ``"index": null`` must neither crash nor merge.
@@ -1579,7 +1604,7 @@ class TestClientCallbackIsolation(unittest.TestCase):
             payload, on_delta, on_reasoning_delta, on_tool_call, usage, cancel_check=None
         ):
             on_delta("hello")  # invokes the wrapped user callback
-            return (["hello"], [], {})
+            return (["hello"], [], None, {})
 
         def bad_on_delta(_chunk):
             calls["n"] += 1
@@ -1605,7 +1630,12 @@ class TestClientCallbackIsolation(unittest.TestCase):
             payload, on_delta, on_reasoning_delta, on_tool_call, usage, cancel_check=None
         ):
             on_tool_call("Read", "call_1", '{"path":"x"}')
-            return ([], [], {0: {"id": "call_1", "name": "Read", "arguments": '{"path":"x"}'}})
+            return (
+                [],
+                [],
+                None,
+                {0: {"id": "call_1", "name": "Read", "arguments": '{"path":"x"}'}},
+            )
 
         def bad_on_tool_call(_n, _i, _f):
             calls["n"] += 1
@@ -1647,7 +1677,7 @@ class TestRetryAfterPartialStream(unittest.TestCase):
                 # transient status on the retry, AFTER a partial was
                 # already streamed on attempt 0
                 raise RetryableApiError("API error 429", None)
-            return (["full answer"], [], {})
+            return (["full answer"], [], None, {})
 
         with mock.patch.object(c, "_stream_response", side_effect=fake_stream):
             msg, _ = c.chat(
@@ -1688,7 +1718,7 @@ class TestAuthRefreshOn401(unittest.TestCase):
             if n == 0:
                 raise AuthExpiredError("API error 401: Unauthorized")
             # second attempt succeeds with the refreshed key
-            return (["ok"], [], {})
+            return (["ok"], [], None, {})
 
         with (
             mock.patch.object(c, "_stream_response", side_effect=fake_stream),
@@ -1887,7 +1917,7 @@ class TestAuthRefreshOn401(unittest.TestCase):
             calls["n"] += 1
             if n == 0:
                 raise AuthExpiredError("API error 401: Unauthorized")
-            return (["title generated"], [], {})
+            return (["title generated"], [], None, {})
 
         with (
             mock.patch.object(c, "_sync_response", side_effect=fake_sync),
@@ -1920,7 +1950,7 @@ class TestAuthRefreshOnConfigurableStatusCodes(unittest.TestCase):
             calls["n"] += 1
             if n == 0:
                 raise AuthExpiredError("API error 502: Bad Gateway")
-            return (["ok"], [], {})
+            return (["ok"], [], None, {})
 
         with (
             mock.patch.object(c, "_stream_response", side_effect=fake_stream),
@@ -1972,7 +2002,7 @@ class TestAuthRefreshOnConfigurableStatusCodes(unittest.TestCase):
             calls["n"] += 1
             if n == 0:
                 raise AuthExpiredError("API error 419: Token Expired")
-            return (["ok"], [], {})
+            return (["ok"], [], None, {})
 
         with (
             mock.patch("python_agent_harness.session.config.AUTH_REFRESH_STATUS_CODES", [401, 419]),
@@ -2022,7 +2052,7 @@ class TestAuthRefreshOnConfigurableStatusCodes(unittest.TestCase):
             calls["n"] += 1
             if n == 0:
                 raise AuthExpiredError("API error 502: Bad Gateway")
-            return (["title"], [], {})
+            return (["title"], [], None, {})
 
         with (
             mock.patch.object(c, "_sync_response", side_effect=fake_sync),
@@ -2245,7 +2275,7 @@ class TestReasoningReplayPayload(unittest.TestCase):
             self.assertNotIn("reasoning_content", m)
 
     def test_default_model_replays_with_and_without_tools(self):
-        """Other models (e.g. Qwen): no tools gate, no extra fields."""
+        """Qwen: no tools gate, sends preserve_thinking."""
         c = self._client(model="qwen3-max")
         for tools in (self._tools(), None):
             payload = c._payload(self._reasoning_msgs(), tools=tools, reasoning_replay=True)
@@ -2255,6 +2285,7 @@ class TestReasoningReplayPayload(unittest.TestCase):
             for i in (0, 2, 4):
                 self.assertNotIn("reasoning_content", msgs[i])
             self.assertNotIn("thinking", payload)
+            self.assertTrue(payload["preserve_thinking"])
 
     def test_default_model_replay_off_sends_nothing(self):
         c = self._client(model="qwen3-max")
@@ -2291,14 +2322,41 @@ class TestReasoningReplayPayload(unittest.TestCase):
         msgs = self._reasoning_msgs()
         rc, replay = c.replayed_reasoning(msgs, self._tools(), True)
         self.assertEqual(rc.should_replay, True)
-        self.assertEqual(rc.field_name, "reasoning_content")
         self.assertEqual(
             replay,
-            {1: "old thinking", 3: "new thinking"},
+            {
+                1: ("old thinking", "reasoning_content"),
+                3: ("new thinking", "reasoning_content"),
+            },
         )
         rc_off, replay_off = c.replayed_reasoning(msgs, self._tools(), False)
         self.assertEqual(rc_off.should_replay, False)
         self.assertEqual(replay_off, {})
+
+    def test_replay_uses_field_reasoning_arrived_in(self):
+        """A provider that answers in ``reasoning`` (Qwen) is echoed back
+        in ``reasoning`` — never converted to reasoning_content."""
+        c = self._client(model="qwen3-max")
+        msgs = [
+            Message(role="user", content="hi"),
+            Message(role="assistant", content="a1", reasoning="t1", reasoning_field="reasoning"),
+            Message(
+                role="assistant", content="a2", reasoning="t2", reasoning_field="reasoning_content"
+            ),
+        ]
+        payload = c._payload(msgs, tools=self._tools(), reasoning_replay=True)
+        self.assertEqual(payload["messages"][1]["reasoning"], "t1")
+        self.assertNotIn("reasoning_content", payload["messages"][1])
+        self.assertEqual(payload["messages"][2]["reasoning_content"], "t2")
+        self.assertNotIn("reasoning", payload["messages"][2])
+
+    def test_replay_falls_back_to_reasoning_content(self):
+        """Legacy messages without a recorded field (e.g. restored
+        sessions) replay under the default key."""
+        c = self._client(model="qwen3-max")
+        msgs = [Message(role="assistant", content="a", reasoning="t")]
+        payload = c._payload(msgs, tools=self._tools(), reasoning_replay=True)
+        self.assertEqual(payload["messages"][0]["reasoning_content"], "t")
 
     def test_image_stripping_keeps_reasoning(self):
         """_strip_image_parts rebuilds messages; reasoning must survive."""
@@ -2340,6 +2398,11 @@ class TestReasoningReplayPayload(unittest.TestCase):
         c = self._client(model="deepseek-chat")
         payload = c._payload(self._reasoning_msgs(), tools=self._tools(), reasoning_replay=True)
         self.assertNotIn("thinking", payload)
+
+    def test_qwen_replay_off_omits_preserve_thinking(self):
+        c = self._client(model="qwen3-max")
+        payload = c._payload(self._reasoning_msgs(), tools=self._tools(), reasoning_replay=False)
+        self.assertNotIn("preserve_thinking", payload)
 
 
 class TestClientCancelCheck(unittest.TestCase):

@@ -51,6 +51,15 @@ def extract_reasoning(obj: dict[str, Any]) -> str:
     return ""
 
 
+def extract_reasoning_field(obj: dict[str, Any]) -> tuple[str, str]:
+    """(reasoning text, field name) or ("", ""); the field is needed for replay."""
+    for key in ("reasoning_content", "reasoning"):
+        value = obj.get(key)
+        if isinstance(value, str) and value:
+            return value, key
+    return "", ""
+
+
 @dataclass
 class TextPart:
     """A plain-text content part in a multimodal message."""
@@ -159,6 +168,8 @@ class Message:
     tool_calls: list[ToolCall] | None = None
     tool_call_id: str | None = None
     reasoning: str | None = None
+    # response field the reasoning arrived in; replay echoes under the same key.
+    reasoning_field: str | None = None
     name: str | None = None
     injected: bool = False  # harness-injected (nudge/plan/build-switch), not user input
 
