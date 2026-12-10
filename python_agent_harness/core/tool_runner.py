@@ -14,12 +14,15 @@ import json
 import re
 import time
 from concurrent.futures import ThreadPoolExecutor
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from ..io.paths import is_windows, repair_path_escapes
 from ..session import config
 from ..tools.base import PendingToolResult
 from .models import Message, ToolCall
+
+if TYPE_CHECKING:
+    from .agent import AgentLoop
 
 NIL_RESULT_PLACEHOLDER = (
     "Error: tool produced no result (it may have been interrupted or failed to return)."
@@ -77,7 +80,7 @@ def sanitize_tool_result(result: object) -> str:
 class ToolRunner:
     """Runs and delivers tool calls for one agent loop."""
 
-    def __init__(self, loop: Any) -> None:
+    def __init__(self, loop: AgentLoop) -> None:
         self.loop = loop
 
     def execute_tool_call(self, call: ToolCall) -> str | PendingToolResult:
@@ -128,8 +131,9 @@ class ToolRunner:
             if isinstance(final, str):  # a replaced hooks object may return anything
                 result = final
         p.result = result
-        if hasattr(loop.session, "take_diff"):
-            p.diff = loop.session.take_diff(p.id)
+        take_diff = getattr(loop.session, "take_diff", None)  # test doubles may lack it
+        if take_diff is not None:
+            p.diff = take_diff(p.id)
         loop.messages.append(
             Message(
                 role="tool",

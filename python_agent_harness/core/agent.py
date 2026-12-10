@@ -41,7 +41,7 @@ from typing import Any, Protocol
 
 from ..llm.client import LLMClient
 from ..session import config
-from ..tools.base import PendingToolResult
+from ..tools.base import PendingToolResult, Registry
 from .context_manager import ContextManager
 from .models import Message, ToolCall, display_args
 from .token_estimator import context_window_for, estimate_payload_tokens
@@ -67,6 +67,58 @@ class _SupervisorSession(Protocol):
     config_path: str | None
 
 
+class _AgentSession(Protocol):
+    """The slice of a Session the AgentLoop and its delegates access.
+
+    Covers direct attribute reads/writes in agent.py, tool_runner.py,
+    and context_manager.py.  Attributes accessed only via getattr/
+    hasattr (hooks, take_diff, _skill_dirs) are intentionally omitted —
+    those are already duck-typed.
+    """
+
+    alive: bool
+    compacting: bool
+    tools_enabled: bool
+    stream: bool
+    supports_image_input: bool
+    reasoning_replay: bool
+    reasoning_effort: str | None
+    temperature: float
+    max_tokens: int | None
+    model: str
+    context_ratio: float | None
+    cancel_generation: int
+    run_generation: int
+    cancel_event: threading.Event
+    last_messages: list
+    pending_user_prompts: list[str]
+    subagent_client: LLMClient
+    subagent_temperature: float
+    subagent_max_tokens: int | None
+    subagent_reasoning_effort: str | None
+    subagent_stream: bool
+    subagent_supports_image_input: bool
+    subagent_reasoning_replay: bool
+    client: LLMClient
+    calibrator: Any
+    plan_mode: Any
+    config_path: str | None
+    registry: Registry
+
+    def notify(self, kind: str, data: Any = None) -> None: ...
+    def log(self, msg: str) -> None: ...
+    def delta(self, text: str) -> None: ...
+    def reasoning_delta(self, text: str) -> None: ...
+    def tool_specs(self, exclude: tuple[str, ...] = ()) -> list: ...
+    def execute_tool(
+        self, name: str, args: dict[str, Any], call_id: str | None = None
+    ) -> str | PendingToolResult: ...
+    def auto_save(self, messages: list, system: str | None) -> None: ...
+    def flush_auto_save(self, messages: list) -> None: ...
+    def generate_session_title(self) -> None: ...
+    def remember_user_text(self, messages: list) -> None: ...
+
+
 class AgentLoop:
     """Runs one agent session as a finite state machine until terminal
     (main) or max rounds (sub-agent).
@@ -80,7 +132,7 @@ class AgentLoop:
 
     def __init__(
         self,
-        session: Any,
+        session: _AgentSession,
         messages: list[Message] | None = None,
         top_level: bool = True,
         system: str | None = None,
@@ -516,6 +568,7 @@ class AgentLoop:
             self._update_context_ratio()
             if self._need_compaction():
                 ratio = session.context_ratio
+                assert ratio is not None  # _need_compaction guarantees it
                 floor = self._compaction_floor
                 if self._just_compacted:
                     # Still above the trigger right after compacting:
@@ -781,7 +834,7 @@ class AgentLoop:
 
 
 def run_agent_loop(
-    session: Any,
+    session: _AgentSession,
     messages: list[Message],
     top_level: bool = True,
     system: str | None = None,

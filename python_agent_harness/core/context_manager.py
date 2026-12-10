@@ -8,10 +8,13 @@ Extracted from agent.py (no logic changes): the FSM driver delegates
 
 from __future__ import annotations
 
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from ..prompts import compact_summary, compacted_messages, user_prompt_texts
 from ..session import config
+
+if TYPE_CHECKING:
+    from .agent import AgentLoop
 
 
 class ContextManager:
@@ -26,7 +29,7 @@ class ContextManager:
     for clients without the property.
     """
 
-    def __init__(self, loop: Any) -> None:
+    def __init__(self, loop: AgentLoop) -> None:
         self.loop = loop
 
     def update_context_ratio(

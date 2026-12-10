@@ -10,11 +10,11 @@ from __future__ import annotations
 from ..llm.client import LLMClient
 from ..prompts import load_agent_prompt
 from ..session import config
-from .agent import run_agent_loop
+from .agent import _AgentSession, run_agent_loop
 from .models import Message
 
 
-def _subagent_system_prompt(session: object) -> str | None:
+def _subagent_system_prompt(session: _AgentSession) -> str | None:
     """The sub-agent's system prompt: its OWN prompt only.
 
     Never falls back to the parent's `system_prompt` (which carries the
@@ -39,7 +39,7 @@ def _subagent_system_prompt(session: object) -> str | None:
 
 
 def run_subagent(
-    parent_session: object,
+    parent_session: _AgentSession,
     description: str,
     prompt: str,
     client: LLMClient | None = None,
