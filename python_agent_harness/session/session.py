@@ -31,6 +31,7 @@ from ..tools import Registry, ToolContext
 from ..tools.base import PendingToolResult, resolve_path
 from ..tools.filesystem import cleanup_spooled_files, sweep_stale_spooled_files
 from ..tools.mcp import mcp_tools_from_manager
+from .eventsink import EventSink
 from .hooks import HookRunner
 
 if TYPE_CHECKING:
@@ -253,15 +254,9 @@ class Session:
         self._skill_dirs: list[str] = self._find_skill_dirs()
         self._skill_index_cache: tuple[tuple[str, ...], dict[str, tuple[str, str]]] | None = None
 
-        # TUI hooks (overridden by the UI)
-        self.on_delta: Callable[[str], None] | None = None
-        # reasoning stream (the model's chain of thought), kept apart
-        # from on_delta; None when no view wants it
-        self.on_reasoning_delta: Callable[[str], None] | None = None
-        self.log_fn: Callable[[str], None] | None = None
-        self.notify_fn: Callable[[str, Any], None] | None = None
-        self.confirm_fn: Callable[[str], bool] | None = None
-        self.ask_fn: Callable[[list[dict]], str] | None = None
+        # Per-run event channel to the view (see eventsink.py); the
+        # controller swaps in a fresh sink per run.
+        self._event_sink = EventSink()
         # shell-command hooks (see session/hooks.py); none until the entry point
         # installs the configured ones (cli.make_session)
         self.install_hooks([])
@@ -323,25 +318,18 @@ class Session:
     # ------------------------------------------------------------------
     # notifications
     # ------------------------------------------------------------------
-    # Each dispatcher below SNAPSHOTS its callback before calling it.
-    # A host that swaps views per run (``serve``) unwires these at run
-    # teardown (``Controller.detach_view``), so testing the attribute
-    # and then re-reading it could find None in between and raise
-    # ``NoneType is not callable`` inside a straggler thread.
+    # Dispatchers delegate to the per-run EventSink; the generation
+    # gate still fences stragglers from superseded runs.
 
     def notify(self, kind: str, data: Any = None) -> None:
         if self._emit_superseded():
             return
-        notify_fn = self.notify_fn
-        if notify_fn:
-            notify_fn(kind, data)
+        self._event_sink.notify(kind, data)
 
     def log(self, msg: str) -> None:
         if self._emit_superseded():
             return
-        log_fn = self.log_fn
-        if log_fn:
-            log_fn(msg)
+        self._event_sink.log(msg)
 
     def confirm(self, prompt: str) -> bool:
         if self._emit_superseded():
@@ -351,10 +339,7 @@ class Session:
             # as if the user consented.
             return False
         with self._interactive_lock:
-            confirm_fn = self.confirm_fn
-            if confirm_fn:
-                return confirm_fn(prompt)
-            return True
+            return self._event_sink.confirm(prompt)
 
     def ask_questions(self, questions: list[dict]) -> str:
         if self._emit_superseded():
@@ -362,10 +347,73 @@ class Session:
             # the host would be delivering for a different run.
             return "Unanswered"
         with self._interactive_lock:
-            ask_fn = self.ask_fn
-            if ask_fn:
-                return ask_fn(questions)
-            return "Unanswered"
+            return self._event_sink.ask(questions)
+
+    def delta(self, text: str) -> None:
+        """Stream an answer chunk to the view (fenced like notify)."""
+        if self._emit_superseded():
+            return
+        self._event_sink.delta(text)
+
+    def reasoning_delta(self, text: str) -> None:
+        """Stream a reasoning chunk to the view (fenced like notify)."""
+        if self._emit_superseded():
+            return
+        self._event_sink.reasoning_delta(text)
+
+    # ------------------------------------------------------------------
+    # callback-slot shims
+    # ------------------------------------------------------------------
+    # The six slots now live on the EventSink; these properties keep
+    # the old access pattern working by routing through the sink.
+
+    @property
+    def on_delta(self) -> Callable[[str], None] | None:
+        return self._event_sink.on_delta
+
+    @on_delta.setter
+    def on_delta(self, value: Callable[[str], None] | None) -> None:
+        self._event_sink.on_delta = value
+
+    @property
+    def on_reasoning_delta(self) -> Callable[[str], None] | None:
+        return self._event_sink.on_reasoning_delta
+
+    @on_reasoning_delta.setter
+    def on_reasoning_delta(self, value: Callable[[str], None] | None) -> None:
+        self._event_sink.on_reasoning_delta = value
+
+    @property
+    def log_fn(self) -> Callable[[str], None] | None:
+        return self._event_sink.log_fn
+
+    @log_fn.setter
+    def log_fn(self, value: Callable[[str], None] | None) -> None:
+        self._event_sink.log_fn = value
+
+    @property
+    def notify_fn(self) -> Callable[[str, Any], None] | None:
+        return self._event_sink.notify_fn
+
+    @notify_fn.setter
+    def notify_fn(self, value: Callable[[str, Any], None] | None) -> None:
+        self._event_sink.notify_fn = value
+
+    @property
+    def confirm_fn(self) -> Callable[[str], bool] | None:
+        return self._event_sink.confirm_fn
+
+    @confirm_fn.setter
+    def confirm_fn(self, value: Callable[[str], bool] | None) -> None:
+        self._event_sink.confirm_fn = value
+
+    @property
+    def ask_fn(self) -> Callable[[list[dict]], str] | None:
+        return self._event_sink.ask_fn
+
+    @ask_fn.setter
+    def ask_fn(self, value: Callable[[list[dict]], str] | None) -> None:
+        self._event_sink.ask_fn = value
 
     # ------------------------------------------------------------------
     # tools

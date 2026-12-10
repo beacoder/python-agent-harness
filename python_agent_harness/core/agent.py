@@ -552,19 +552,15 @@ class AgentLoop:
             self._just_compacted = False
 
         def safe_delta(text: str) -> None:
-            # Snapshot: a host that swaps views per run unwires
-            # on_delta at run teardown, so re-reading it after the
-            # None-test could call None (see Session.notify).
-            on_delta = session.on_delta
-            if not self._is_cancelled() and on_delta is not None:
-                on_delta(text)
+            # session.delta() fences superseded runs and no-ops when
+            # no view is attached.
+            if not self._is_cancelled():
+                session.delta(text)
 
         def safe_reasoning_delta(text: str) -> None:
-            # same snapshot/cancel guards as safe_delta, on its own
-            # channel so the stored answer stays reasoning-free
-            on_reasoning_delta = session.on_reasoning_delta
-            if not self._is_cancelled() and on_reasoning_delta is not None:
-                on_reasoning_delta(text)
+            # own channel so the stored answer stays reasoning-free
+            if not self._is_cancelled():
+                session.reasoning_delta(text)
 
         try:
             # sub-agents are one-shot tasks: they must not see (or

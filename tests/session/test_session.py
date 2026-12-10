@@ -1847,34 +1847,6 @@ class TestEmissionFencing(unittest.TestCase):
         loop = AgentLoop(session, messages=[Message(role="user", content="hi")])
         self.assertEqual(loop._run_gen, session.run_generation)
 
-    def test_dispatch_survives_callback_unwired_mid_call(self):
-        """Detach must not turn a straggler's emit into a TypeError.
-
-        ``Controller.detach_view`` sets the callbacks to None at run
-        teardown, so a dispatcher that tests the attribute and then
-        re-reads it could find None in between.  Modelled here with a
-        property that is unwired right after the truth test.
-        """
-
-        class VanishingSession(RecordingSession):
-            """notify_fn/log_fn go None immediately after being read."""
-
-            reads: list = []
-
-            @property
-            def notify_fn(self):
-                self.reads.append("notify")
-                return None if len(self.reads) > 1 else (lambda kind, data=None: None)
-
-            @notify_fn.setter
-            def notify_fn(self, value):
-                pass
-
-        session = VanishingSession()
-        # Must not raise: the snapshot is called, not the re-read None.
-        session.notify("tool", "payload")
-        self.assertEqual(len(session.reads), 1, "callback must be read exactly once")
-
     def test_dispatch_tolerates_unwired_callbacks(self):
         """Detached callbacks simply produce no emission."""
         session = RecordingSession()
@@ -1887,6 +1859,21 @@ class TestEmissionFencing(unittest.TestCase):
         session.log("x")
         self.assertTrue(session.confirm("?"))
         self.assertEqual(session.ask_questions([{"q": "?"}]), "Unanswered")
+
+    def test_cancelled_sink_makes_emits_noop(self):
+        """A cancelled sink no-ops every emit (detach safety)."""
+        session = RecordingSession()
+        seen: list = []
+        session.notify_fn = lambda kind, data=None: seen.append(("notify", kind, data))
+        session.log_fn = lambda msg: seen.append(("log", msg))
+        session.on_delta = lambda text: seen.append(("delta", text))
+        session._event_sink.cancelled = True
+        session.notify("tool", "x")
+        session.log("x")
+        session.delta("x")
+        self.assertFalse(session.confirm("?"))
+        self.assertEqual(session.ask_questions([{"q": "?"}]), "Unanswered")
+        self.assertEqual(seen, [], "a cancelled sink must emit nothing")
 
     def test_fence_tolerates_missing_emit_local(self):
         """Dispatch must not depend on __init__ having completed.

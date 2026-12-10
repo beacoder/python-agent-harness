@@ -666,9 +666,9 @@ class AgentServer:
             # Unwire the session callbacks before dropping the view: a
             # worker still unwinding from this run (a detached
             # sub-agent thread, a tool finishing after a cancel) would
-            # otherwise emit through session.notify_fn — which the NEXT
-            # run's attach_view repoints at ITS view, so run N's
-            # straggler would land in run N+1's stream wearing run
+            # otherwise emit through the session's event sink — which
+            # the NEXT run's attach_view repoints at ITS view, so run
+            # N's straggler would land in run N+1's stream wearing run
             # N+1's run_id/seq.
             #
             # ORDER MATTERS: the detach must happen BEFORE

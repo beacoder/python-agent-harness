@@ -28,6 +28,7 @@ from ..io.attachments import AttachmentError
 from ..io.text_filter import strip_final_check
 from ..llm.client import model_family
 from ..session import config
+from ..session.eventsink import EventSink
 from ..session.hooks import RunStatus
 from ..session.session import Session
 from .message_builder import UserMessageBuilder
@@ -117,15 +118,29 @@ class Controller:
     def attach_view(self, view: View) -> None:
         """Point the session's callbacks at *view*'s methods.
 
-        The session invokes these from its worker thread; the view is
-        responsible for any thread-safety its rendering requires.
+        Swaps in a fresh per-run EventSink, cancelling the previous
+        one so a straggler worker from an earlier run emits into
+        nothing.  The view is responsible for any thread-safety its
+        rendering requires.
         """
-        self._session.on_delta = view.on_delta
-        self._session.on_reasoning_delta = view.on_reasoning_delta
-        self._session.notify_fn = view.on_notify
-        self._session.log_fn = view.on_log
-        self._session.confirm_fn = view.confirm
-        self._session.ask_fn = view.ask
+        self._cancel_event_sink()
+        # Test doubles lack the sink and keep plain slots.
+        if hasattr(self._session, "_event_sink"):
+            self._session._event_sink = EventSink(
+                on_delta=view.on_delta,
+                on_reasoning_delta=view.on_reasoning_delta,
+                notify_fn=view.on_notify,
+                log_fn=view.on_log,
+                confirm_fn=view.confirm,
+                ask_fn=view.ask,
+            )
+        else:
+            self._session.on_delta = view.on_delta
+            self._session.on_reasoning_delta = view.on_reasoning_delta
+            self._session.notify_fn = view.on_notify
+            self._session.log_fn = view.on_log
+            self._session.confirm_fn = view.confirm
+            self._session.ask_fn = view.ask
 
     def detach_view(self) -> None:
         """Unwire the session's callbacks (no view attached).
@@ -136,12 +151,22 @@ class Controller:
         into whichever view happens to be attached next — its events
         would otherwise be attributed to a different run.
         """
-        self._session.on_delta = None
-        self._session.on_reasoning_delta = None
-        self._session.notify_fn = None
-        self._session.log_fn = None
-        self._session.confirm_fn = None
-        self._session.ask_fn = None
+        self._cancel_event_sink()
+        if hasattr(self._session, "_event_sink"):
+            self._session._event_sink = EventSink()
+        else:
+            self._session.on_delta = None
+            self._session.on_reasoning_delta = None
+            self._session.notify_fn = None
+            self._session.log_fn = None
+            self._session.confirm_fn = None
+            self._session.ask_fn = None
+
+    def _cancel_event_sink(self) -> None:
+        """Cancel the session's current sink (stragglers no-op)."""
+        sink = getattr(self._session, "_event_sink", None)
+        if sink is not None:
+            sink.cancelled = True
 
     # ------------------------------------------------------------------
     # read-only state accessors
