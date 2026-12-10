@@ -126,14 +126,7 @@ class Controller:
         self._cancel_event_sink()
         # Test doubles lack the sink and keep plain slots.
         if hasattr(self._session, "_event_sink"):
-            self._session._event_sink = EventSink(
-                on_delta=view.on_delta,
-                on_reasoning_delta=view.on_reasoning_delta,
-                notify_fn=view.on_notify,
-                log_fn=view.on_log,
-                confirm_fn=view.confirm,
-                ask_fn=view.ask,
-            )
+            self._session._event_sink = EventSink.from_view(view)
         else:
             self._session.on_delta = view.on_delta
             self._session.on_reasoning_delta = view.on_reasoning_delta

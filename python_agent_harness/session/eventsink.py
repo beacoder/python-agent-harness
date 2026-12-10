@@ -10,7 +10,10 @@ emitting into the next run's view.  The generation gate
 from __future__ import annotations
 
 from collections.abc import Callable
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from ..entry.view import View
 
 
 class EventSink:
@@ -32,6 +35,18 @@ class EventSink:
         self._confirm_fn = confirm_fn
         self._ask_fn = ask_fn
         self.cancelled = False
+
+    @classmethod
+    def from_view(cls, view: View) -> EventSink:
+        """Construct from a View protocol instance (pyright-enforced)."""
+        return cls(
+            on_delta=view.on_delta,
+            on_reasoning_delta=view.on_reasoning_delta,
+            log_fn=view.on_log,
+            notify_fn=view.on_notify,
+            confirm_fn=view.confirm,
+            ask_fn=view.ask,
+        )
 
     # -- read/write accessors (used by Session's property shims) --------
     @property

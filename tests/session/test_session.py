@@ -1875,6 +1875,67 @@ class TestEmissionFencing(unittest.TestCase):
         self.assertEqual(session.ask_questions([{"q": "?"}]), "Unanswered")
         self.assertEqual(seen, [], "a cancelled sink must emit nothing")
 
+    def test_event_sink_covers_all_view_methods(self):
+        """Every View callback (except run) must be wired in from_view."""
+        from python_agent_harness.entry.view import View
+        from python_agent_harness.session.eventsink import EventSink
+
+        view_methods = {m for m in dir(View) if not m.startswith("_") and m != "run"}
+        # View uses on_notify/on_log; EventSink uses notify/log.
+        sink_names = {m.removeprefix("on_") for m in view_methods}
+        sink_methods = {m for m in dir(EventSink) if not m.startswith("_")}
+        missing = sink_names - sink_methods
+        self.assertFalse(missing, f"EventSink missing: {missing}")
+
+    def test_from_view_wires_every_view_callback(self):
+        """from_view must actually wire each View method, not just name it."""
+        from python_agent_harness.session.eventsink import EventSink
+
+        seen: list = []
+
+        class _View:
+            def on_delta(self, text: str) -> None:
+                seen.append(("delta", text))
+
+            def on_reasoning_delta(self, text: str) -> None:
+                seen.append(("reasoning", text))
+
+            def on_notify(self, kind: str, data=None) -> None:
+                seen.append(("notify", kind, data))
+
+            def on_log(self, msg: str) -> None:
+                seen.append(("log", msg))
+
+            def confirm(self, prompt: str) -> bool:
+                seen.append(("confirm", prompt))
+                return True
+
+            def ask(self, questions: list[dict]) -> str:
+                seen.append(("ask", questions))
+                return "answer"
+
+            def run(self) -> None:
+                pass
+
+        sink = EventSink.from_view(_View())
+        sink.delta("d")
+        sink.reasoning_delta("r")
+        sink.notify("k", "v")
+        sink.log("l")
+        self.assertTrue(sink.confirm("c"))
+        self.assertEqual(sink.ask([{"q": "?"}]), "answer")
+        self.assertEqual(
+            seen,
+            [
+                ("delta", "d"),
+                ("reasoning", "r"),
+                ("notify", "k", "v"),
+                ("log", "l"),
+                ("confirm", "c"),
+                ("ask", [{"q": "?"}]),
+            ],
+        )
+
     def test_fence_tolerates_missing_emit_local(self):
         """Dispatch must not depend on __init__ having completed.
 
