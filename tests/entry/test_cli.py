@@ -8,6 +8,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from typing import Any
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))  # repo root
@@ -360,13 +361,14 @@ class TestCommandToolAvailability(unittest.TestCase):
         self.assertTrue(find_command("explain").allow_planexit)
 
     def test_hide_planexit_noop_without_registry(self):
-        """Sessions without a registry (or without PlanExit) are untouched."""
+        """Registries without PlanExit are untouched."""
         from python_agent_harness.session.commands import hide_planexit
 
-        self.assertIsNone(hide_planexit(object()))
+        self.assertIsNone(hide_planexit(None))
 
         class NoPlanExit:
-            registry = None
+            def get(self, name: str) -> Any:
+                return None
 
         self.assertIsNone(hide_planexit(NoPlanExit()))
 
@@ -396,7 +398,7 @@ class TestCommandToolAvailability(unittest.TestCase):
             s.switch_to_plan()  # registers PlanExit
             self.assertIsNotNone(s.registry.get("PlanExit"))
 
-            restore = hide_planexit(s)
+            restore = hide_planexit(s.registry)
             self.assertIsNotNone(restore)
             self.assertIsNone(s.registry.get("PlanExit"))
 
