@@ -1239,7 +1239,7 @@ class RenderMixin:
         mode = self._controller.plan_mode.mode.value
         mode_style = "bold yellow" if mode == "plan" else "bold green"
         mode_display = f" [{mode.upper()}]"
-        agent_name = getattr(self._controller.session.store, "agent", None)
+        agent_name = getattr(self._controller.store, "agent", None)
         custom_agent = bool(agent_name)
         # Shown unconditionally: the store holds None for the built-in
         # default agent, and a switch to the default agent (or a restored

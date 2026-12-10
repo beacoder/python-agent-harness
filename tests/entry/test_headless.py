@@ -304,8 +304,8 @@ class TestRunHeadless(unittest.TestCase):
             view.err = err
             rc = run_headless(session, "hi", model="raw-model-name", err=err)
         self.assertEqual(rc, 0)
-        self.assertEqual(ctrl.session.client.model, "raw-model-name")
-        self.assertEqual(ctrl.session.model, "raw-model-name")
+        self.assertEqual(ctrl.client.model, "raw-model-name")
+        self.assertEqual(ctrl.model, "raw-model-name")
         self.assertIn("using model name directly", err.getvalue())
 
 

@@ -2289,12 +2289,16 @@ class TestReasoningReplayPayload(unittest.TestCase):
         """The estimator hook reports exactly what _payload sends."""
         c = self._client()
         msgs = self._reasoning_msgs()
-        field_name, replay = c.replayed_reasoning(msgs, self._tools(), True)
+        rc, replay = c.replayed_reasoning(msgs, self._tools(), True)
+        self.assertEqual(rc.should_replay, True)
+        self.assertEqual(rc.field_name, "reasoning_content")
         self.assertEqual(
-            (field_name, replay),
-            ("reasoning_content", {1: "old thinking", 3: "new thinking"}),
+            replay,
+            {1: "old thinking", 3: "new thinking"},
         )
-        self.assertEqual(c.replayed_reasoning(msgs, self._tools(), False), ("", {}))
+        rc_off, replay_off = c.replayed_reasoning(msgs, self._tools(), False)
+        self.assertEqual(rc_off.should_replay, False)
+        self.assertEqual(replay_off, {})
 
     def test_image_stripping_keeps_reasoning(self):
         """_strip_image_parts rebuilds messages; reasoning must survive."""

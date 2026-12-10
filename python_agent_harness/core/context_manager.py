@@ -45,9 +45,9 @@ class ContextManager:
             tools = specs if session.tools_enabled else None
             result = replay_fn(loop.messages, tools, True)
             if isinstance(result, tuple) and len(result) == 2 and isinstance(result[1], dict):
-                field_name, replay = result
+                rc, replay = result
                 for i, reasoning in replay.items():
-                    msgs[i][field_name] = reasoning
+                    msgs[i][rc.field_name] = reasoning
         raw = estimate_payload_tokens(loop.system, msgs, [t.to_api() for t in specs])
         session.calibrator.last_raw_estimate = raw
         calibrated = session.calibrator.calibrate(raw)

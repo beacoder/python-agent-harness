@@ -119,7 +119,7 @@ class Tui(RenderMixin, InputMixin, CommandMixin):
 
         Kept for direct access; new code should prefer the controller.
         """
-        return self._controller.session
+        return self._controller._session
 
     @property
     def conversation_history(self) -> list[Message]:

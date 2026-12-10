@@ -104,7 +104,7 @@ class Controller:
     """
 
     def __init__(self, session: Session) -> None:
-        self.session = session
+        self._session = session
         # The conversation as the agent loop sees it, synced back from
         # ``session.last_messages`` after each run (which may have
         # compacted/salvaged it).  Owned here — not by a view — so any
@@ -120,12 +120,12 @@ class Controller:
         The session invokes these from its worker thread; the view is
         responsible for any thread-safety its rendering requires.
         """
-        self.session.on_delta = view.on_delta
-        self.session.on_reasoning_delta = view.on_reasoning_delta
-        self.session.notify_fn = view.on_notify
-        self.session.log_fn = view.on_log
-        self.session.confirm_fn = view.confirm
-        self.session.ask_fn = view.ask
+        self._session.on_delta = view.on_delta
+        self._session.on_reasoning_delta = view.on_reasoning_delta
+        self._session.notify_fn = view.on_notify
+        self._session.log_fn = view.on_log
+        self._session.confirm_fn = view.confirm
+        self._session.ask_fn = view.ask
 
     def detach_view(self) -> None:
         """Unwire the session's callbacks (no view attached).
@@ -136,144 +136,160 @@ class Controller:
         into whichever view happens to be attached next — its events
         would otherwise be attributed to a different run.
         """
-        self.session.on_delta = None
-        self.session.on_reasoning_delta = None
-        self.session.notify_fn = None
-        self.session.log_fn = None
-        self.session.confirm_fn = None
-        self.session.ask_fn = None
+        self._session.on_delta = None
+        self._session.on_reasoning_delta = None
+        self._session.notify_fn = None
+        self._session.log_fn = None
+        self._session.confirm_fn = None
+        self._session.ask_fn = None
 
     # ------------------------------------------------------------------
     # read-only state accessors
     # ------------------------------------------------------------------
     @property
     def model(self) -> str:
-        return self.session.model
+        return self._session.model
+
+    @model.setter
+    def model(self, value: str) -> None:
+        self._session.model = value
 
     @property
     def model_profiles(self) -> dict[str, dict]:
-        return self.session.model_profiles
+        return self._session.model_profiles
 
     @model_profiles.setter
     def model_profiles(self, value: dict[str, dict]) -> None:
-        self.session.model_profiles = value
+        self._session.model_profiles = value
 
     @property
     def llm_settings(self) -> dict:
-        return self.session.llm_settings
+        return self._session.llm_settings
 
     @property
     def client(self) -> Any:
-        return self.session.client
+        return self._session.client
 
     @property
     def project_dir(self) -> str:
-        return self.session.project_dir
+        return self._session.project_dir
 
     @project_dir.setter
     def project_dir(self, value: str) -> None:
-        self.session.project_dir = value
+        self._session.project_dir = value
 
     @property
     def last_messages(self) -> list:
-        return self.session.last_messages
+        return self._session.last_messages
 
     @last_messages.setter
     def last_messages(self, value: list) -> None:
-        self.session.last_messages = value
+        self._session.last_messages = value
 
     @property
     def todos(self) -> list[dict]:
-        return self.session.todos
+        return self._session.todos
 
     @property
     def context_ratio(self) -> float | None:
-        return self.session.context_ratio
+        return self._session.context_ratio
 
     @property
     def plan_mode(self) -> Any:
-        return self.session.plan_mode
+        return self._session.plan_mode
 
     @property
     def store(self) -> Any:
-        return self.session.store
+        return self._session.store
 
     @property
     def system_prompt(self) -> str | None:
-        return self.session.system_prompt
+        return self._session.system_prompt
 
     @property
     def supports_image_input(self) -> bool:
-        return self.session.supports_image_input
+        return self._session.supports_image_input
 
     @property
     def config_path(self) -> str | None:
-        return self.session.config_path
+        return self._session.config_path
 
     @property
     def configured_context_paths(self) -> config.PathsArg:
-        return self.session._configured_context_paths
+        return self._session._configured_context_paths
 
     @property
     def configured_agent_paths(self) -> config.PathsArg:
-        return self.session._configured_agent_paths
+        return self._session._configured_agent_paths
 
     @property
     def configured_command_paths(self) -> config.PathsArg:
-        return self.session._configured_command_paths
+        return self._session._configured_command_paths
 
     @property
     def startup_warnings(self) -> list[str]:
-        return self.session.startup_warnings
+        return self._session.startup_warnings
 
     @property
     def cancel_event(self) -> Any:
-        return self.session.cancel_event
+        return self._session.cancel_event
 
     @property
     def run_generation(self) -> int:
-        return self.session.run_generation
+        return self._session.run_generation
 
     @run_generation.setter
     def run_generation(self, value: int) -> None:
-        self.session.run_generation = value
+        self._session.run_generation = value
 
     @property
     def save_error(self) -> str | None:
-        return self.session._save_error
+        return self._session._save_error
+
+    @property
+    def registry(self) -> Any:
+        return self._session.registry
+
+    @property
+    def skill_dirs(self) -> list[str] | None:
+        return self._session._skill_dirs
+
+    @property
+    def calibrator(self) -> Any:
+        return self._session.calibrator
 
     # ------------------------------------------------------------------
     # actions
     # ------------------------------------------------------------------
     def switch_to_plan(self) -> None:
-        self.session.switch_to_plan()
+        self._session.switch_to_plan()
 
     def switch_to_build(self) -> None:
-        self.session.switch_to_build()
+        self._session.switch_to_build()
 
     def switch_model(self, name: str) -> tuple[bool, str]:
-        previous_model = self.session.model
-        success, msg = self.session.switch_model(name)
-        if success and model_family(self.session.model) != model_family(previous_model):
+        previous_model = self._session.model
+        success, msg = self._session.switch_model(name)
+        if success and model_family(self._session.model) != model_family(previous_model):
             # the next run starts from this history, not last_messages
             for m in self.conversation_history:
                 m.reasoning = None
         return success, msg
 
     def switch_agent(self, name: str) -> tuple[bool, str]:
-        return self.session.switch_agent(name)
+        return self._session.switch_agent(name)
 
     def compact_conversation(self) -> tuple[bool, str]:
-        return self.session.compact_conversation()
+        return self._session.compact_conversation()
 
     def summarize_conversation(self) -> str:
-        return self.session.summarize_conversation()
+        return self._session.summarize_conversation()
 
     def cancel(self) -> None:
-        self.session.cancel()
+        self._session.cancel()
 
     def clear_todos(self) -> None:
-        self.session.clear_todos()
+        self._session.clear_todos()
 
     def clear_conversation(self) -> None:
         """Reset the conversation to empty (a new run generation).
@@ -282,12 +298,12 @@ class Controller:
         current conversation this way before repointing the store at the
         restored session file.
         """
-        self.session.clear_conversation()
+        self._session.clear_conversation()
         self.conversation_history = []
 
     def new_session(self) -> str | None:
         """Save the current session and start a fresh one; return the saved path."""
-        saved = self.session.reset_conversation()
+        saved = self._session.reset_conversation()
         self.conversation_history = []
         return saved
 
@@ -331,14 +347,14 @@ class Controller:
         # and must never touch shared state.  Bump before clearing the
         # event so there is no instant where an old worker sees "not
         # cancelled".
-        self.session.run_generation += 1
-        self.session.cancel_event.clear()
-        seq = self.session.run_generation
+        self._session.run_generation += 1
+        self._session.cancel_event.clear()
+        seq = self._session.run_generation
         # Fresh usage accounting for this run (the previous run's totals
         # were already emitted on its result line): a fresh dict, not a
         # clear(), so a late sub-agent still writing into the old dict
         # cannot pollute this run's numbers.
-        self.session.usage_totals = {
+        self._session.usage_totals = {
             "input": 0,
             "output": 0,
             "rounds": 0,
@@ -396,7 +412,7 @@ class Controller:
         staleness guard; the cancel event no longer blocks the
         adoption).
         """
-        hooks = getattr(self.session, "hooks", None)  # test doubles may lack it
+        hooks = getattr(self._session, "hooks", None)  # test doubles may lack it
         answer: str | None = None
         crashed = False
         try:
@@ -412,7 +428,7 @@ class Controller:
                 )
             self.conversation_history.append(user_msg)
             answer = run_agent_loop(
-                self.session,
+                self._session,
                 messages=list(self.conversation_history),
                 top_level=True,
                 system=system or self.system_prompt,
@@ -420,12 +436,12 @@ class Controller:
                 max_rounds=max_rounds if max_rounds is not None else 60,
                 timeout=timeout,
             )
-            if seq == self.session.run_generation and self.session.last_messages:
-                self.conversation_history = list(self.session.last_messages)
+            if seq == self._session.run_generation and self._session.last_messages:
+                self.conversation_history = list(self._session.last_messages)
         except Exception as e:  # noqa: BLE001
             crashed = True
-            if seq == self.session.run_generation:
-                self.session.log(f"agent error: {e}")
+            if seq == self._session.run_generation:
+                self._session.log(f"agent error: {e}")
         finally:
             # every run that started gets its end event (a superseded
             # one too -- the payload carries its own text).  agent_end
@@ -434,12 +450,12 @@ class Controller:
             # boundary, so run_finished/restore below always run
             if hooks is not None:
                 hooks.agent_end(user_msg.text(), lambda: self._end_outcome(seq, answer, crashed))
-            if seq == self.session.run_generation:
+            if seq == self._session.run_generation:
                 # the run is done: the final assistant message is now
                 # part of the conversation history, so the view can drop
                 # its live stream buffer (otherwise the same text
                 # renders twice — stream row + history row)
-                self.session.notify("run_finished")
+                self._session.notify("run_finished")
                 if restore is not None:
                     restore()
 
@@ -466,7 +482,7 @@ class Controller:
             if raw is None:
                 return None
             return strip_final_check(raw).strip() or None
-        return final_answer_text(self.session) or None
+        return final_answer_text(self._session) or None
 
     def _run_status(self, seq: int, answer: str | None, crashed: bool) -> RunStatus:
         """How a run ended, for the agent.end hook (see ``hooks.RunStatus``).
@@ -477,9 +493,9 @@ class Controller:
         is how the loop reports a failed LLM request (and how the TUI
         recognizes failures).
         """
-        if seq != self.session.run_generation:
+        if seq != self._session.run_generation:
             return "superseded"
-        cancel_event = getattr(self.session, "cancel_event", None)
+        cancel_event = getattr(self._session, "cancel_event", None)
         if cancel_event is not None and cancel_event.is_set():
             return "cancelled"
         if crashed or (answer is not None and answer.startswith("Error:")):

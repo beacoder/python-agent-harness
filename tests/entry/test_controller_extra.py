@@ -75,7 +75,7 @@ class TestBuildUserMessage(unittest.TestCase):
     def test_attachment_only_produces_multimodal_message(self):
         ctrl = Controller(FakeSession())
         with tempfile.TemporaryDirectory() as d:
-            ctrl.session.project_dir = d
+            ctrl.project_dir = d
             with open(os.path.join(d, "notes.txt"), "w") as f:
                 f.write("content\n")
             msg, display, errors, warnings = ctrl._build_user_message("@notes.txt")
@@ -89,7 +89,7 @@ class TestBuildUserMessage(unittest.TestCase):
     def test_text_plus_attachment_keeps_text_and_parts(self):
         ctrl = Controller(FakeSession())
         with tempfile.TemporaryDirectory() as d:
-            ctrl.session.project_dir = d
+            ctrl.project_dir = d
             with open(os.path.join(d, "data.csv"), "w") as f:
                 f.write("a,b\n")
             msg, display, _, _ = ctrl._build_user_message("look at @data.csv please")

@@ -440,7 +440,8 @@ class Client:
             config.API_RETRY_MAX_DELAY if retry_max_delay is None else retry_max_delay
         )
         self._config_path = config_path
-        self._http = httpx.Client(timeout=timeout, verify=_httpx_verify(self.verify))
+        self._ssl_ctx = _httpx_verify(self.verify)
+        self._http = httpx.Client(timeout=timeout, verify=self._ssl_ctx)
         # The throwaway httpx client owned by an in-flight ``check_health``
         # probe (None when no probe runs).  It is tracked so ``abort`` can
         # wake a probe blocked in ``recv``: the probe cannot use
@@ -526,7 +527,7 @@ class Client:
         self._aborted = True
         self.abort_probe()
         old = self._http
-        self._http = httpx.Client(timeout=self.timeout, verify=_httpx_verify(self.verify))
+        self._http = httpx.Client(timeout=self.timeout, verify=self._ssl_ctx)
         with contextlib.suppress(Exception):  # best effort
             _abort_inflight_sockets(old)
         with contextlib.suppress(Exception):  # best effort
@@ -559,7 +560,7 @@ class Client:
         retry itself or every subsequent request in the session.
         """
         old = self._http
-        self._http = httpx.Client(timeout=self.timeout, verify=_httpx_verify(self.verify))
+        self._http = httpx.Client(timeout=self.timeout, verify=self._ssl_ctx)
         with contextlib.suppress(Exception):  # best effort
             old.close()
 
@@ -651,7 +652,7 @@ class Client:
         duration so ``abort`` can wake it, and cleared again afterwards
         (only our own slot: a concurrent probe may have replaced it).
         """
-        with httpx.Client(timeout=timeout, verify=_httpx_verify(self.verify)) as probe:
+        with httpx.Client(timeout=timeout, verify=self._ssl_ctx) as probe:
             self._probe_http = probe
             # abort() may have landed before the client was published
             # (then it had no socket to wake) or right after; either
@@ -752,20 +753,22 @@ class Client:
         messages: list[Message],
         tools: list[ToolSpec] | None,
         reasoning_replay: bool,
-    ) -> tuple[str, dict[int, str]]:
-        """(field name, {message index: reasoning}) the payload will echo.
+    ) -> tuple[ReplayConfig, dict[int, str]]:
+        """(replay config, {message index: reasoning}) the payload will echo.
 
         Shared with the context-ratio estimator so it counts what is sent.
+        The ``ReplayConfig`` carries ``field_name`` and ``extra_payload``
+        so callers need not re-invoke ``_replay_config``.
         """
         rc = self._replay_config(reasoning_replay, tools)
         if not rc.should_replay:
-            return "", {}
+            return _NO_REPLAY, {}
         replay = {
             i: api_safe(m.reasoning)
             for i, m in enumerate(messages)
             if m.role == "assistant" and isinstance(m.reasoning, str) and m.reasoning
         }
-        return rc.field_name, replay
+        return rc, replay
 
     def _payload(
         self,
@@ -782,12 +785,14 @@ class Client:
         if not supports_image_input:
             messages = [_strip_image_parts(m) for m in messages]
         msgs = [m.to_api() for m in messages]
-        # content is answer-only, so replayed reasoning goes in its own field
-        field_name, replay = self.replayed_reasoning(messages, tools, reasoning_replay)
+        # content is answer-only, so replayed reasoning goes in its own field;
+        # replayed_reasoning is the single source of truth shared with the
+        # context-ratio estimator so it counts exactly what is sent
+        rc, replay = self.replayed_reasoning(messages, tools, reasoning_replay)
         for i, reasoning in replay.items():
-            msgs[i][field_name] = reasoning
+            msgs[i][rc.field_name] = reasoning
         if system:
-            msgs = [{"role": "system", "content": system}] + msgs
+            msgs.insert(0, {"role": "system", "content": system})
         payload: dict[str, Any] = {
             "model": self.model,
             "messages": msgs,
@@ -803,7 +808,8 @@ class Client:
             payload["max_tokens"] = max_tokens
         if reasoning_effort is not None:
             payload["reasoning_effort"] = reasoning_effort
-        payload.update(self._replay_config(reasoning_replay, tools).extra_payload)
+        if rc.extra_payload:
+            payload.update(rc.extra_payload)
         return payload
 
     # -- chat --------------------------------------------------------------

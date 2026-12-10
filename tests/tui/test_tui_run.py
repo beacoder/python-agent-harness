@@ -582,7 +582,7 @@ class TestTuiRun(unittest.TestCase):
         a builtin added to SLASH_COMMANDS and a custom command file both
         show up without touching the banner."""
         tui, buf = make_tui()
-        tui._controller.session._configured_command_paths = None
+        tui._controller._session._configured_command_paths = None
         with mock.patch(
             "python_agent_harness.tui.input.SLASH_COMMANDS", [*SLASH_COMMANDS, "/frobnicate"]
         ):

@@ -332,15 +332,11 @@ class CommandMixin:
         # prompt+runtime together if that changes).
         from ..prompts import inject_tool_guidance
 
-        session = self._controller.session
+        registry = self._controller.registry
         prompt = inject_tool_guidance(
             prompt,
-            skill_dirs=getattr(session, "_skill_dirs", None),
-            tool_instructions=(
-                session.registry.tool_instructions()
-                if getattr(session, "registry", None) is not None
-                else None
-            ),
+            skill_dirs=self._controller.skill_dirs,
+            tool_instructions=registry.tool_instructions() if registry is not None else None,
         )
         if self.conversation_history or self._controller.last_messages:
             # The commands' kickoffs ("Proceed with the task described in
@@ -382,7 +378,7 @@ class CommandMixin:
             # covered too) and put it back when the run finishes.
             from ..session.commands import hide_planexit
 
-            planexit_restore = hide_planexit(self._controller.session)
+            planexit_restore = hide_planexit(self._controller.registry)
             if planexit_restore is not None:
                 prev_restore = restore
                 state = {"done": False}
@@ -843,7 +839,7 @@ class CommandMixin:
                 self.console.print(
                     "  [yellow](none found — add .md files to the agents directory to use /agent)[/yellow]"
                 )
-            active_name = getattr(self._controller.session.store, "agent", None)
+            active_name = getattr(self._controller.store, "agent", None)
             for idx, name in enumerate(all_names, 1):
                 if name == RESERVED_AGENT_NAME:
                     self.console.print(f"  [cyan]{idx})[/cyan] default — agent.md")

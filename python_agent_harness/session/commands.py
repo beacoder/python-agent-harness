@@ -128,8 +128,8 @@ def review_command() -> SessionCommand:
     )
 
 
-def hide_planexit(session: Any) -> Callable[[], None] | None:
-    """Remove the PlanExit tool from SESSION's registry for a command run.
+def hide_planexit(registry: Any) -> Callable[[], None] | None:
+    """Remove the PlanExit tool from *registry* for a command run.
 
     Used by init/review (``allow_planexit=False``), which may use every
     tool except PlanExit: the run must not end in a plan/build handoff.
@@ -137,10 +137,9 @@ def hide_planexit(session: Any) -> Callable[[], None] | None:
     that restores the previous registration state (the tool is
     stateless, so a fresh instance is equivalent), or None when there
     was nothing to hide (PlanExit not registered — e.g. a build-mode
-    session, or a session without a registry).  Call the returned
+    session, or a registry that was never populated).  Call the returned
     callable when the run finishes, including on cancellation or error.
     """
-    registry = getattr(session, "registry", None)
     if registry is None or registry.get("PlanExit") is None:
         return None
     registry.unregister("PlanExit")

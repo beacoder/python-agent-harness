@@ -13,7 +13,7 @@ completion supervision as an extension:
   transition predicates classify the response (error -> ERRS, tool
   calls -> TOOL, terminal -> SUPERVISE)
 - a terminal response on an agentic top-level loop nudges the model
-  back to work while nudge budget remains (max 2), reset on tool calls
+  back to work while nudge budget remains, reset on tool calls
 - tool results are sanitized (None -> error placeholder, non-str -> str)
 - tool-call batches never strand the machine: failures become error
   results

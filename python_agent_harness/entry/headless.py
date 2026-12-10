@@ -297,11 +297,10 @@ def _select_model(controller: Controller, name: str, err: TextIO) -> None:
     success, _ = controller.switch_model(name)
     if success:
         return
-    session = controller.session
-    session.client.model = name
-    session.model = name
-    session.store.model = name
-    session.calibrator.reset()
+    controller.client.model = name
+    controller.model = name
+    controller.store.model = name
+    controller.calibrator.reset()
     err.write(f"note: no profile {name!r}, using model name directly\n")
 
 
