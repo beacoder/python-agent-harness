@@ -162,7 +162,8 @@ MAX_OUTPUT_CHARS = 20_000
 # long (seconds) is killed (SIGTERM, then SIGKILL after 2s) and
 # reported as timed out, so a build that keeps printing is never
 # affected.  None disables the check.
-BASH_TIMEOUT_SILENCE: float | None = 120.0
+# Git Bash on Windows has higher fork/exec and pipe overhead, so give it more room.
+BASH_TIMEOUT_SILENCE: float | None = 180.0 if sys.platform == "win32" else 120.0
 # Optional absolute wall-clock cap (seconds): no command may run longer
 # than this regardless of output.  None disables the cap (default).
 BASH_TIMEOUT_MAX: float | None = None
