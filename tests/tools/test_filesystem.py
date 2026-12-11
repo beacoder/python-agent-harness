@@ -262,6 +262,46 @@ class TestGitGlobResults(unittest.TestCase):
         self.assertIn("/repo/sub/deep/c.py", out2)
         self.assertNotIn("/repo/sub/deep/deeper/d.py", out2)
 
+    def test_matches_per_path_join_reference(self):
+        # The prefix/replace formatting must equal joining each path with
+        # os.path.join, for every depth and edge case.
+        from python_agent_harness.tools.filesystem import _git_glob_results, _natnump
+
+        def reference(raw, git_root, base, depth):
+            lines = [line for line in raw.split("\0") if line]
+            if _natnump(depth):
+                rel_base = os.path.relpath(base, git_root).replace(os.sep, "/")
+                base_depth = 0 if rel_base == "." else 1 + rel_base.count("/")
+                lines = [line for line in lines if line.count("/") < base_depth + depth]
+            out = "\n".join(os.path.join(git_root, line).replace(os.sep, "/") for line in lines)
+            return out + "\n" if out else ""
+
+        raws = [
+            "",
+            "\0",
+            "a.py",
+            "a.py\0",
+            "a.py\0sub/b.py\0sub/deep/c.py\0",
+            "\0a.py\0\0sub/b.py\0\0",  # empty entries are dropped
+            "dir with space/f ü.py\0back\\slash.py\0",
+            "/abs/x.py\0rel.py\0",  # rooted entry: os.path.join drops the root
+            "rel.py\0/abs/x.py",
+            "/repo/a.py\n/repo/b.py",
+        ]
+        cases = [
+            ("/repo", "/repo"),
+            ("/repo", "/repo/sub"),
+            ("/", "/"),
+        ]
+        for raw in raws:
+            for git_root, base in cases:
+                for depth in (None, 0, 1, 2, True, -1):
+                    with self.subTest(raw=raw, root=git_root, depth=depth):
+                        self.assertEqual(
+                            _git_glob_results(raw, git_root, base, depth),
+                            reference(raw, git_root, base, depth),
+                        )
+
 
 class TestSpool(unittest.TestCase):
     """Oversized Glob/Grep results must be spilled to a temp file (like
@@ -1208,6 +1248,88 @@ class TestWriteTool(unittest.TestCase):
             with open(path, "rb") as f:
                 self.assertEqual(f.read(), b"new\n")
             self.assertEqual(len(sess.recorded_diffs), 1)
+
+
+class TestPreviewLines(unittest.TestCase):
+    """_preview_lines must report the line count the Read tool sees (universal
+    newlines), so the agent can request valid ranges from the spool file."""
+
+    def setUp(self):
+        import python_agent_harness.tools.filesystem as fs
+
+        self.fs = fs
+
+    def _read_tool_line_count(self, text: str) -> int:
+        # Same open() mode as ReadTool: text mode, universal newlines.
+        fd, path = tempfile.mkstemp(suffix=".txt")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8", newline="") as f:
+                f.write(text)
+            with open(path, encoding="utf-8") as f:
+                return sum(1 for _ in f)
+        finally:
+            os.unlink(path)
+
+    def test_line_count_matches_read_tool(self):
+        cases = [
+            "",
+            "a",
+            "a\n",
+            "a\r",
+            "a\nb",
+            "a\r\nb\r\n",
+            "a\rb\r\n" * 100,
+            "a\n\n\nb",
+            "\n" * 200,
+            "x\fy\n" * 50,  # form feed is not a line break for Read
+            "a\u2028b\x85c\n" * 10,
+            "ab\r" + "\n" * 3,
+            "".join(f"file{i}.py:12:content\n" for i in range(30_000)),
+            # >1 MB inputs
+            "line\n" * 500_000,
+            "line\n" * 399_999 + "no-newline",
+            "line\r\n" * 399_999 + "line\r",
+            "a\rb\n" * 300_000,
+            "x\fy\n" * 300_000,
+            "x" * 1_500_000,
+        ]
+        for text in cases:
+            with self.subTest(text=text[:24]):
+                n, _ = self.fs._preview_lines(text, self.fs.SPOOL_LINES)
+                self.assertEqual(n, self._read_tool_line_count(text))
+
+    def test_preview_is_capped_at_max_output(self):
+        # A single line longer than MAX_OUTPUT used to be emitted whole,
+        # making the spool result larger than the limit it exists to enforce.
+        text = "x" * 100_000
+        _, preview = self.fs._preview_lines(text, self.fs.SPOOL_LINES)
+        self.assertLessEqual(len(preview), self.fs.MAX_OUTPUT + 40)
+        self.assertIn("[preview truncated]", preview)
+
+    def test_line_cut_by_head_is_marked(self):
+        # The head ends before max_lines lines, yet the joined preview is
+        # under MAX_OUTPUT (\r\n collapses to \n), so only the cut check
+        # can mark it.
+        text = "\r\n" * 30_000
+        _, preview = self.fs._preview_lines(text, 25_000)
+        self.assertIn("[preview truncated]", preview)
+
+    def test_preview_keeps_first_max_lines(self):
+        text = "".join(f"line{i}\n" for i in range(200))
+        _, preview = self.fs._preview_lines(text, 50)
+        self.assertEqual(preview.split("\n"), [f"line{i}" for i in range(50)])
+
+    def test_preview_normalizes_cr_line_endings(self):
+        text = "".join(f"line{i}\r\n" for i in range(30)) + "a\rb\r"
+        _, preview = self.fs._preview_lines(text, 50)
+        self.assertEqual(preview.split("\n"), [f"line{i}" for i in range(30)] + ["a", "b"])
+
+    def test_short_text_preview_is_whole_text(self):
+        _, preview = self.fs._preview_lines("a\nb\n", 50)
+        self.assertEqual(preview, "a\nb")
+
+    def test_empty_text(self):
+        self.assertEqual(self.fs._preview_lines("", 50), (0, ""))
 
 
 class TestSpoolDirAndTruncate(unittest.TestCase):

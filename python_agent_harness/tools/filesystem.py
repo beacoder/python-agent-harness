@@ -86,6 +86,34 @@ def _spool_dir() -> str:
     return "/tmp"
 
 
+def _line_count(text: str) -> int:
+    """Line count matching the Read tool (universal newlines: \\n, \\r, \\r\\n)."""
+    n = text.count("\n")
+    if "\r" in text:  # rare; skips two extra full scans in the common case
+        n += text.count("\r") - text.count("\r\n")
+    if text and not text.endswith(("\n", "\r")):
+        n += 1
+    return n
+
+
+def _preview_lines(text: str, max_lines: int) -> tuple[int, str]:
+    """Line count and first *max_lines* lines, scanning only a bounded head.
+
+    The preview is capped at MAX_OUTPUT so one huge line cannot defeat the
+    spool.
+    """
+    head = text[: 2 * MAX_OUTPUT]
+    lines = head.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    if lines[-1] == "":
+        lines.pop()
+    # Head ended before line max_lines+1: the last kept line may be cut off.
+    cut = len(head) < len(text) and len(lines) <= max_lines
+    preview = "\n".join(lines[:max_lines])
+    if cut or len(preview) > MAX_OUTPUT:
+        preview = preview[:MAX_OUTPUT] + "\n... [preview truncated]"
+    return _line_count(text), preview
+
+
 def _spool(text: str, label: str) -> str:
     """Spill oversized tool output to a temp file; return a preview.
 
@@ -124,10 +152,9 @@ def _spool(text: str, label: str) -> str:
         raise
     with _spooled_files_lock:
         _spooled_files.append(temp_file)
-    lines = text.splitlines()
-    preview = "\n".join(lines[:SPOOL_LINES])
+    n_lines, preview = _preview_lines(text, SPOOL_LINES)
     return (
-        f"{label} results too large ({len(text)} chars, {len(lines)} lines) "
+        f"{label} results too large ({len(text)} chars, {n_lines} lines) "
         f"for context window.\n"
         f"Stored in: {temp_file}\n\n"
         f"First {SPOOL_LINES} lines:\n\n"
