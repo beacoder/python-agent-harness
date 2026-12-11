@@ -351,16 +351,36 @@ class TestMsysPaths(unittest.TestCase):
 class TestEditWinPatch(unittest.TestCase):
     DIFF = "--- a/f.txt\n+++ b/f.txt\n@@ -1,3 +1,3 @@\n line1\n-line2\n+lineTWO\n line3\n"
 
-    def test_diff_mode_uses_python_applier_not_patch_binary(self):
+    def test_diff_mode_runs_gnu_patch_end_to_end(self):
+        """Git Bash ships GNU patch; with it on PATH, diff mode uses the
+        same backend as POSIX."""
         with tempfile.TemporaryDirectory() as d:
             path = os.path.join(d, "f.txt")
             with open(path, "w") as f:
                 f.write("line1\nline2\nline3\n")
             ctx = _ctx()
-            with mock.patch(
-                "python_agent_harness.tools.edit_mac.apply_unified_diff",
-                return_value=(True, "applied"),
-            ) as applier:
+            result = EditWin().run({"path": path, "new_str": self.DIFF, "diff": True}, ctx)
+            self.assertIn("Diff successfully applied", result)
+            self.assertIn("Patch command options", result)
+            with open(path) as f:
+                self.assertEqual(f.read(), "line1\nlineTWO\nline3\n")
+
+    def test_diff_mode_falls_back_to_python_applier_without_patch(self):
+        """No `patch` on PATH -> the inherited pure-Python applier."""
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "f.txt")
+            with open(path, "w") as f:
+                f.write("line1\nline2\nline3\n")
+            ctx = _ctx()
+            # edit_win.shutil IS the shutil module, so this hides `patch`
+            # from both the EditWin gate and the inherited Edit backend.
+            with (
+                mock.patch("python_agent_harness.tools.edit_win.shutil.which", return_value=None),
+                mock.patch(
+                    "python_agent_harness.tools.edit_mac.apply_unified_diff",
+                    return_value=(True, "applied"),
+                ) as applier,
+            ):
                 result = EditWin().run({"path": path, "new_str": self.DIFF, "diff": True}, ctx)
             self.assertIn("Diff successfully applied", result)
             self.assertIn("Python diff applier", result)
