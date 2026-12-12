@@ -582,7 +582,12 @@ class TestReadTool(unittest.TestCase):
 
     def test_image_read_returns_media_part(self):
         """An image file is returned as a ToolResult carrying an
-        ImagePart, so the model can actually see it."""
+        ImagePart, so the model can actually see it.
+
+        Compared via ``realpath``: on Windows, ``tempfile.mkdtemp``
+        under an 8.3 short-name directory (``RUNNER~1``) returns the
+        short form while ``resolve_path`` resolves the long one.
+        """
         from python_agent_harness.core.models import ImagePart
         from python_agent_harness.tools.base import ToolResult
 
@@ -594,7 +599,7 @@ class TestReadTool(unittest.TestCase):
         (part,) = out.parts
         self.assertIsInstance(part, ImagePart)
         self.assertEqual(part.media_type, "image/png")
-        self.assertEqual(part.path, p)
+        self.assertEqual(os.path.realpath(part.path), os.path.realpath(p))
         # held once, as a data URL (no raw-bytes copy)
         self.assertIsNone(part.data)
         self.assertTrue(part.url.startswith("data:image/png;base64,"))
