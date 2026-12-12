@@ -90,7 +90,8 @@ def _reply(msg: dict) -> dict | None:
             result = {
                 "content": [
                     {"type": "text", "text": "line1"},
-                    {"type": "image", "data": "QUJD", "mimeType": "image/png"},
+                    # PNG signature + padding: the harness sniffs the bytes
+                    {"type": "image", "data": "iVBORw0KGgoAAAAAAAAAAA==", "mimeType": "image/png"},
                 ],
                 "structuredContent": {"count": 1},
             }

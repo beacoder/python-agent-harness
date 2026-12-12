@@ -62,6 +62,13 @@ NUDGE_MESSAGE = (
     "Do not stop until the rules are fully met."
 )
 
+# ---- tool media -------------------------------------------------------------
+# Budget for images returned by tools, applied per round and to the whole
+# history (oldest tool images are evicted first): every image is re-sent on
+# each request, and providers cap request size and image count.
+TOOL_IMAGE_MAX_COUNT = 8
+TOOL_IMAGE_MAX_BYTES = 20 * 1024 * 1024
+
 # ---- compaction -----------------------------------------------------------
 COMPACT_HEADER = "**[Compacted Summary]**\n\n"
 # Prefix of the harness-injected message carrying agent.start hook

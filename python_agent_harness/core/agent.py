@@ -48,6 +48,7 @@ from .token_estimator import context_window_for, estimate_payload_tokens
 from .tool_runner import (
     NIL_RESULT_PLACEHOLDER,  # noqa: F401  (re-exported for backward compat)
     ToolRunner,
+    is_injected_media_message,
     sanitize_tool_result,  # noqa: F401  (tests import it from .agent)
 )
 
@@ -801,7 +802,13 @@ class AgentLoop:
             if m.role == "assistant" and m.text().strip():
                 self.result = m.text()
                 return
-        if self.messages and self.messages[-1].role == "tool":
+        # skip the injected media follow-up: the round still ended on a
+        # tool result, not on a user turn
+        last = next(
+            (m for m in reversed(self.messages) if not is_injected_media_message(m)),
+            None,
+        )
+        if last is not None and last.role == "tool":
             self.result = (
                 "Error: sub-agent round budget exhausted mid-tool-round; "
                 "no final answer was produced"

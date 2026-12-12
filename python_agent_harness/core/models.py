@@ -123,6 +123,7 @@ class ToolCall:
     result: str | None = None
     diff: str | None = None  # unified diff for Edit/Write, for TUI rendering
     elapsed: float | None = None  # execution wall-time in seconds (TUI display)
+    image_count: int = 0  # images delivered with the result (TUI display)
 
 
 def arg_repr(value: Any, limit: int = 100) -> str:

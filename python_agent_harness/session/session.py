@@ -19,6 +19,7 @@ from ..core.models import AgentMode, ImagePart
 from ..core.planmode import PlanMode
 from ..core.subagent import run_subagent
 from ..core.token_estimator import TokenCalibrator
+from ..core.tool_runner import is_injected_media_message
 from ..io.attachments import image_placeholder
 from ..io.diffrender import sanitize_for_display
 from ..io.persistence import SessionPersistence, escape_role_headers
@@ -914,6 +915,11 @@ class Session:
     def _conversation_text(self, messages: list) -> str:
         parts: list[str] = []
         for m in messages:
+            # a tool's media follow-up is not a user turn: its tool
+            # message is dropped on restore, so persisting the media
+            # alone would leave a stray user message
+            if is_injected_media_message(m):
+                continue
             # escaped: a body line that looks like a `**role**: ` block
             # header would otherwise split the message on restore
             body = escape_role_headers(m.text())

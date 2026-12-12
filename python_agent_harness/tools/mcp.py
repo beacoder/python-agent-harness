@@ -23,14 +23,20 @@ over this.
 
 from __future__ import annotations
 
+import base64
+import binascii
 import json
 import threading
 from typing import Any
 
+from ..core.models import ContentPart, ImagePart
 from ..mcp.manager import MCPManager, MCPToolSpec
-from .base import PendingToolResult, Tool, ToolContext
+from .base import PendingToolResult, Tool, ToolContext, ToolResult
 
 MCP_PREFIX = "mcp__"
+
+# 5 MiB is the strictest common per-image limit (Anthropic).
+MCP_MAX_IMAGE_BYTES = 5 * 1024 * 1024
 
 
 def mcp_tool_name(server: str, tool: str) -> str:
@@ -39,59 +45,147 @@ def mcp_tool_name(server: str, tool: str) -> str:
 
 
 def normalize_mcp_result(result: dict[str, Any]) -> str:
-    """MCP CallToolResult (plain dict) → harness tool-result string.
+    """MCP CallToolResult (plain dict) → harness tool result.
 
-    Maps the MCP content blocks onto the harness's single-string tool
-    result: text blocks become text; image/audio/resource blocks become
-    readable placeholders (the payload is base64 and must not flood the
-    context); structured content is JSON-serialized.  A server-reported
-    error becomes an ``Error: ...`` string.
+    Text blocks become text; image blocks become ``ImagePart``s (the
+    runner delivers them as a harness-injected user message, since
+    backends only accept string tool content); audio/resource blocks
+    become readable placeholders (base64 must not flood the context);
+    structured content is JSON-serialized.  A server-reported error
+    becomes an ``Error: ...`` string.
     """
     if result.get("is_error"):
-        text = _render_content(result)
+        text, _ = _render_content(result, attach_media=False)
         return (
             f"Error: MCP tool reported an error: {text}"
             if text
             else ("Error: MCP tool reported an error")
         )
-    text = _render_content(result)
+    text, media = _render_content(result)
     structured = result.get("structured_content")
     if structured is not None:
         rendered = json.dumps(structured, ensure_ascii=False, default=str)
         text = f"{text}\n{rendered}" if text else rendered
-    return text if text else "(no result)"
+    if not text and not media:
+        return "(no result)"
+    if media:
+        return ToolResult(text or "(no result)", media)
+    return text
 
 
-def _render_content(result: dict[str, Any]) -> str:
+def _render_content(
+    result: dict[str, Any], attach_media: bool = True
+) -> tuple[str, list[ContentPart]]:
     parts: list[str] = []
+    media: list[ContentPart] = []
     for block in result.get("content") or []:
-        rendered = _render_block(block) if isinstance(block, dict) else str(block)
+        rendered, part = (
+            _render_block(block, attach_media) if isinstance(block, dict) else (str(block), None)
+        )
         if rendered:
             parts.append(rendered)
-    return "\n".join(parts)
+        if part is not None:
+            media.append(part)
+    return "\n".join(parts), media
 
 
-def _render_block(block: dict[str, Any]) -> str:
+def _render_block(
+    block: dict[str, Any], attach_media: bool = True
+) -> tuple[str, ContentPart | None]:
     kind = block.get("type")
     if kind == "text":
-        return str(block.get("text", ""))
+        return str(block.get("text", "")), None
     if kind == "image":
-        data = block.get("data") or ""
-        return (
-            f"[image omitted: mimeType={block.get('mime_type')}, {len(data)} chars of base64 data]"
-        )
+        return _render_image_block(block, attach_media)
     if kind == "audio":
         data = block.get("data") or ""
         return (
-            f"[audio omitted: mimeType={block.get('mime_type')}, {len(data)} chars of base64 data]"
+            f"[audio omitted: mimeType={block.get('mime_type')}, {len(data)} chars of base64 data]",
+            None,
         )
     if kind == "resource":
-        return _render_resource(block)
+        return _render_resource(block), None
     if kind == "embedded_resource":
         resource = block.get("resource")
         inner = _render_resource(resource) if isinstance(resource, dict) else str(resource)
-        return f"[embedded resource: {inner}]"
-    return str(block)
+        return f"[embedded resource: {inner}]", None
+    return str(block), None
+
+
+def _render_image_block(
+    block: dict[str, Any], attach: bool = True
+) -> tuple[str, ContentPart | None]:
+    """An MCP image block → (placeholder text, ImagePart or None).
+
+    The placeholder keeps the tool result self-describing (and is all a
+    text-only model sees).  Undecodable data, bytes that are not a
+    PNG/JPEG/GIF/WebP image, or an oversized image degrades to the omitted
+    placeholder: a rejected image would stay in the history and fail
+    every later request.  ATTACH false (error results) always omits.
+    """
+    data = block.get("data") or ""
+    # server-controlled: bound what lands in the placeholder text
+    mime = str(block.get("mime_type") or "image/png")[:64]
+    if not attach:
+        return f"[image omitted: mimeType={mime}, tool reported an error]", None
+    if not isinstance(data, str):
+        return f"[image omitted: mimeType={mime}, data is not a base64 string]", None
+    # reject before any copy of the payload is made
+    size = _decoded_size(data)
+    if size > MCP_MAX_IMAGE_BYTES:
+        return (
+            f"[image omitted: mimeType={mime}, {size} bytes exceeds "
+            f"{MCP_MAX_IMAGE_BYTES} byte limit]",
+            None,
+        )
+    try:
+        # MIME-style encoders wrap base64 lines; strict decoding rejects the newlines
+        raw = base64.b64decode("".join(data.split()), validate=True) if data else b""
+    except (binascii.Error, ValueError):
+        raw = b""
+    if not raw:
+        return (
+            f"[image omitted: mimeType={mime}, {len(data)} chars of base64 data]",
+            None,
+        )
+    # the bytes decide, not the label: backends reject mislabelled or non-image data
+    kind = sniff_image_type(raw)
+    if kind is None:
+        return f"[image omitted: mimeType={mime}, data is not a PNG/JPEG/GIF/WebP image]", None
+    # held as a data URL only: keeping raw bytes too would double the memory
+    url = f"data:{kind};base64,{base64.b64encode(raw).decode('ascii')}"
+    # neutral wording: the runner notes it if the image is not shown after all
+    return f"[image: {kind}, {len(raw)} bytes]", ImagePart(url=url, media_type=kind)
+
+
+_IMAGE_SIGNATURES = (
+    (b"\x89PNG\r\n\x1a\n", "image/png"),
+    (b"\xff\xd8\xff", "image/jpeg"),
+    (b"GIF87a", "image/gif"),
+    (b"GIF89a", "image/gif"),
+)
+
+
+def sniff_image_type(raw: bytes) -> str | None:
+    """MIME type from RAW's magic bytes, for the formats vision backends accept."""
+    for signature, kind in _IMAGE_SIGNATURES:
+        if raw.startswith(signature):
+            return kind
+    if raw[:4] == b"RIFF" and raw[8:12] == b"WEBP":
+        return "image/webp"
+    return None
+
+
+def _decoded_size(data: str) -> int:
+    """Decoded byte count of base64 DATA, ignoring whitespace, without copying it."""
+    end = len(data)
+    while end and data[end - 1].isspace():
+        end -= 1
+    pad = 0
+    while pad < 2 and end - pad > 0 and data[end - pad - 1] == "=":
+        pad += 1
+    chars = len(data) - sum(data.count(c) for c in " \t\r\n\v\f")
+    return chars * 3 // 4 - pad
 
 
 def _render_resource(resource: dict[str, Any]) -> str:
@@ -161,9 +255,11 @@ class MCPTool(Tool):
                 timeout=self._timeout,
                 cancel_check=cancel_check,
             )
+            # inside the try: in parallel mode an exception here would
+            # skip pending.deliver and block the waiting loop forever
+            return normalize_mcp_result(result)
         except Exception as e:  # noqa: BLE001 - errors become tool results
             return f"Error: tool {self.name} failed — {e}"
-        return normalize_mcp_result(result)
 
 
 def _schema_from_input(schema: dict[str, Any]) -> dict[str, Any]:

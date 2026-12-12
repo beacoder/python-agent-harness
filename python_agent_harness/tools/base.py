@@ -5,10 +5,13 @@ from __future__ import annotations
 import os
 import threading
 from abc import ABC, abstractmethod
-from typing import Any, Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
 from ..core.models import ToolSpec
 from ..io.paths import msys_to_native
+
+if TYPE_CHECKING:
+    from ..core.models import ContentPart
 
 
 def resolve_path(raw: str, cwd: str) -> str:
@@ -25,18 +28,42 @@ def resolve_path(raw: str, cwd: str) -> str:
     return os.path.realpath(os.path.join(cwd, msys_to_native(os.path.expanduser(raw))))
 
 
+class ToolResult(str):
+    """A tool's final result: the result text plus optional media parts.
+
+    Subclasses ``str`` so existing string handling works unchanged.
+    ``parts`` is a generic content-part list (today ``ImagePart``; a
+    new type like audio is added here without touching any interface).
+    Backends only accept string content in ``role="tool"`` messages, so
+    the runner delivers the text as the tool message and the parts as a
+    separate harness-injected user message (see
+    ``ToolRunner.flush_round_media``).
+    """
+
+    parts: list[ContentPart]
+
+    def __new__(cls, text: str, parts: list[ContentPart] | None = None) -> ToolResult:
+        self = super().__new__(cls, text)
+        self.parts = list(parts or [])
+        return self
+
+    @property
+    def text(self) -> str:
+        return str(self)
+
+
 class PendingToolResult:
     """Handle for an asynchronous tool result (mirrors ``:async t``).
 
-    An async tool's ``run`` returns this handle instead of a string: it
+    An async tool's ``run`` returns this handle instead of a result: it
     starts its background work (e.g. a spawned process) and returns
-    immediately, then delivers the final result string later via
+    immediately, then delivers the final result later via
     ``deliver`` — so the wait never blocks the sequential tool loop.
     """
 
     def __init__(self) -> None:
         self._event = threading.Event()
-        self._result: str | None = None
+        self._result: ToolResult | None = None
 
     def deliver(self, result: str) -> None:
         """Deliver the final result.
@@ -45,13 +72,15 @@ class PendingToolResult:
         gptel-agent FSM's idempotent-result advice).
         """
         if not self._event.is_set():
-            self._result = result
+            self._result = result if isinstance(result, ToolResult) else ToolResult(text=result)
             self._event.set()
 
     def wait(self) -> str:
         """Block until the result has been delivered."""
         self._event.wait()
-        return self._result or ""
+        # not `self._result or ...`: an empty-text ToolResult is falsy
+        # and would drop its parts
+        return self._result if self._result is not None else ToolResult(text="")
 
 
 @runtime_checkable
@@ -200,9 +229,12 @@ class Tool(ABC):
     def run(self, args: dict[str, Any], ctx: ToolContext) -> str | PendingToolResult:
         """Execute the tool and return the result string.
 
-        Async tools return a ``PendingToolResult`` instead (see
-        ``Bash``): the background work is spawned here and the final
-        string is delivered later via ``PendingToolResult.deliver``.
+        A ``ToolResult`` (a ``str`` subclass) may carry media parts
+        alongside the text (delivered as a separate harness-injected
+        message, since tool messages must be strings).  Async tools
+        return a ``PendingToolResult`` instead (see ``Bash``): the
+        background work is spawned here and the final result is
+        delivered later via ``PendingToolResult.deliver``.
         """
 
     def spec(self) -> ToolSpec:

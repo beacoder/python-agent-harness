@@ -18,8 +18,8 @@ from typing import TYPE_CHECKING, Any
 
 from ..io.paths import is_windows, repair_path_escapes
 from ..session import config
-from ..tools.base import PendingToolResult
-from .models import Message, ToolCall
+from ..tools.base import PendingToolResult, ToolResult
+from .models import ImagePart, Message, TextPart, ToolCall
 
 if TYPE_CHECKING:
     from .agent import AgentLoop
@@ -68,13 +68,46 @@ def sanitize_tool_result(result: object) -> str:
     """Sanitize a tool result for the model.
 
     A str (incl. empty) is kept as-is; None becomes an error placeholder
-    (backends reject JSON null content); anything else is stringified.
+    (backends reject JSON null content); a ToolResult keeps its parts
+    and sanitizes its text; anything else is stringified.
     """
     if result is None:
         return NIL_RESULT_PLACEHOLDER
+    if isinstance(result, ToolResult):
+        # ToolResult subclasses str: sanitize the text, keep the parts
+        return ToolResult(sanitize_tool_result(str(result)), result.parts)
     if isinstance(result, str):
         return result
     return str(result)
+
+
+def is_injected_media_message(m: Message) -> bool:
+    """True for the harness-injected user message carrying a tool's media parts."""
+    return (
+        m.role == "user"
+        and m.injected
+        and isinstance(m.content, list)
+        and any(not isinstance(p, (str, TextPart)) for p in m.content)
+    )
+
+
+def image_part_bytes(part: object) -> int:
+    """Decoded size of an ImagePart's inline data (0 for other parts or remote URLs)."""
+    if not isinstance(part, ImagePart):
+        return 0
+    if part.data is not None:
+        return len(part.data)
+    if part.url and part.url.startswith("data:"):
+        return (len(part.url) - part.url.find(",") - 1) * 3 // 4
+    return 0
+
+
+def _message_images(m: Message) -> list[ImagePart]:
+    return [p for p in m.content if isinstance(p, ImagePart)] if isinstance(m.content, list) else []
+
+
+def _n_images(n: int) -> str:
+    return f"{n} image" if n == 1 else f"{n} images"
 
 
 class ToolRunner:
@@ -82,6 +115,9 @@ class ToolRunner:
 
     def __init__(self, loop: AgentLoop) -> None:
         self.loop = loop
+        # media parts of the round being delivered, flushed as one
+        # injected user message after the round's last tool message
+        self._round_media: list = []
 
     def execute_tool_call(self, call: ToolCall) -> str | PendingToolResult:
         loop = self.loop
@@ -120,8 +156,17 @@ class ToolRunner:
         return loop.session.execute_tool(call.name, args, call_id=call.id)
 
     def deliver_tool_result(self, p: ToolCall, result: str) -> None:
-        """Append one tool result message for call P (parent thread only)."""
+        """Append one tool result message for call P (parent thread only).
+
+        Media parts are collected for ``flush_round_media`` (backends
+        only accept string tool content, and nothing may sit between
+        the tool messages of one round).
+        """
         loop = self.loop
+        parts: list = []
+        if isinstance(result, ToolResult):
+            parts = result.parts
+            result = result.text
         # tool.after: the result is final here for sync AND async tools,
         # and delivery is sequential in call order on the loop's thread.
         # HookRunner never raises (its own boundary): no handling here.
@@ -129,7 +174,17 @@ class ToolRunner:
         if hooks is not None:
             final = hooks.after_tool(p.name, p.arguments, p.id, not loop.top_level, result)
             if isinstance(final, str):  # a replaced hooks object may return anything
+                # appended feedback keeps the media; a rewritten result
+                # (redacted, blocked) must not ship the original images
+                if final != result and not final.startswith(result + "\n"):
+                    parts = []
                 result = final
+        if parts:
+            parts, note = self._admit_media(parts)
+            if note:
+                result = f"{result}\n{note}" if result else note
+            self._round_media.extend(parts)
+            p.image_count = sum(1 for part in parts if isinstance(part, ImagePart))
         p.result = result
         take_diff = getattr(loop.session, "take_diff", None)  # test doubles may lack it
         if take_diff is not None:
@@ -148,6 +203,93 @@ class ToolRunner:
             # tool round and must never clobber the parent's
             # conversation history (the TUI renders from it)
             loop.session.last_messages = list(loop.messages)
+
+    def _images_supported(self) -> bool:
+        session = self.loop.session
+        attr = "supports_image_input" if self.loop.top_level else "subagent_supports_image_input"
+        return bool(getattr(session, attr, False))
+
+    def _admit_media(self, parts: list) -> tuple[list, str]:
+        """Filter one result's media against the model and the round budget.
+
+        Returns the parts to deliver and a note for the tool text naming
+        what was dropped, so the model never believes it sees an image
+        it was not sent.
+        """
+        images = [part for part in parts if isinstance(part, ImagePart)]
+        if not images:
+            return parts, ""
+        if not self._images_supported():
+            kept = [part for part in parts if not isinstance(part, ImagePart)]
+            return kept, f"[{_n_images(len(images))} not shown: model does not support image input]"
+        count = sum(1 for part in self._round_media if isinstance(part, ImagePart))
+        size = sum(image_part_bytes(part) for part in self._round_media)
+        kept, dropped = [], 0
+        for part in parts:
+            if isinstance(part, ImagePart):
+                nbytes = image_part_bytes(part)
+                if (
+                    count + 1 > config.TOOL_IMAGE_MAX_COUNT
+                    or size + nbytes > config.TOOL_IMAGE_MAX_BYTES
+                ):
+                    dropped += 1
+                    continue
+                count += 1
+                size += nbytes
+            kept.append(part)
+        note = f"[{_n_images(dropped)} not shown: per-round image limit reached]" if dropped else ""
+        return kept, note
+
+    def flush_round_media(self) -> None:
+        """Append the round's collected media as one injected user message.
+
+        Called after the round's last tool message: an OpenAI-style
+        backend rejects anything between the tool results answering
+        one assistant message's ``tool_calls``.  Older tool media is
+        evicted to keep the whole history within the image budget.
+        """
+        loop = self.loop
+        parts, self._round_media = self._round_media, []
+        if not parts:
+            return
+        evicted = self._evict_media(
+            sum(1 for part in parts if isinstance(part, ImagePart)),
+            sum(image_part_bytes(part) for part in parts),
+        )
+        if evicted:
+            parts = [
+                TextPart(
+                    text=f"[{_n_images(evicted)} from earlier tool results removed "
+                    "from context to stay within the image budget]"
+                ),
+                *parts,
+            ]
+        loop.messages.append(Message(role="user", content=parts, injected=True))
+        if loop.top_level and not loop._is_cancelled():
+            loop.session.last_messages = list(loop.messages)
+
+    def _evict_media(self, new_count: int, new_bytes: int) -> int:
+        """Drop the oldest tool media messages until NEW media fits; return images dropped."""
+        msgs = self.loop.messages
+        held = [m for m in msgs if is_injected_media_message(m)]
+        count = new_count + sum(len(_message_images(m)) for m in held)
+        size = new_bytes + sum(image_part_bytes(p) for m in held for p in _message_images(m))
+        evicted = 0
+        drop: set[int] = set()
+        for m in held:
+            if count <= config.TOOL_IMAGE_MAX_COUNT and size <= config.TOOL_IMAGE_MAX_BYTES:
+                break
+            # a whole message goes: it sits after a complete round, so
+            # removing it never splits a call from its result
+            drop.add(id(m))
+            images = _message_images(m)
+            count -= len(images)
+            size -= sum(image_part_bytes(p) for p in images)
+            evicted += len(images)
+        if drop:
+            # by identity: equal-content media messages must not be confused
+            msgs[:] = [m for m in msgs if id(m) not in drop]
+        return evicted
 
     def run_tools(self, calls: list[ToolCall], results: dict[str, str]) -> None:
         """Run CALLS in model-emitted order, filling RESULTS.
@@ -303,6 +445,7 @@ class ToolRunner:
         cuts the dangling round so no tool call is left unanswered.
         """
         loop = self.loop
+        self._round_media = []  # never carry media over from a dropped round
         pending = list(loop.pending)
         if not pending:
             return
@@ -312,6 +455,7 @@ class ToolRunner:
         results = loop.info.get("tool_result", {})
         for p in pending:
             if loop._is_cancelled():
+                self._round_media = []
                 loop.pending = []
                 return
             loop._deliver_tool_result(p, results[p.id])
@@ -320,6 +464,10 @@ class ToolRunner:
             # once at the end.
             if loop.top_level:
                 loop.session.notify("tools")
+        if loop._is_cancelled():
+            # cancelled after the last result: the run is dead, drop its media
+            self._round_media = []
+        self.flush_round_media()
         loop.pending = []
 
     def salvage_messages(self) -> list[Message]:
@@ -337,6 +485,11 @@ class ToolRunner:
         open_round: int | None = None
         pending: dict[str, bool] = {}
         for i, m in enumerate(msgs):
+            # the injected media follow-up belongs to the tool round it
+            # was delivered with: it must not count as a foreign message
+            # that closes (and truncates) an open round
+            if is_injected_media_message(m):
+                continue
             if m.role == "assistant":
                 if m.tool_calls:
                     if open_round is not None:

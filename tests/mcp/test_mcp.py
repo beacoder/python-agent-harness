@@ -9,6 +9,7 @@ official SDK are skipped when the ``mcp`` extra is not installed.
 
 from __future__ import annotations
 
+import base64
 import json
 import os
 import sys
@@ -26,7 +27,7 @@ from python_agent_harness.mcp.config import MCPConfig, MCPServerConfig
 from python_agent_harness.mcp.manager import MCPManager, MCPToolSpec
 from python_agent_harness.session import config
 from python_agent_harness.session.session import Session
-from python_agent_harness.tools.base import PendingToolResult
+from python_agent_harness.tools.base import PendingToolResult, ToolResult
 from python_agent_harness.tools.mcp import (
     MCPTool,
     mcp_tool_name,
@@ -149,6 +150,16 @@ class TestMCPConfig(unittest.TestCase):
         self.assertEqual(cfg.servers["key"].name, "real")
 
 
+# smallest input the image sniffer accepts: the PNG signature plus padding
+PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 8
+PNG_B64 = base64.b64encode(PNG).decode()
+
+
+def _image_bytes(part) -> bytes:
+    """Decoded bytes of an MCP ImagePart (held as a data URL)."""
+    return base64.b64decode(part.url.split(",", 1)[1])
+
+
 class TestNormalizeMCPResult(unittest.TestCase):
     """MCP CallToolResult dicts → harness tool-result strings."""
 
@@ -166,18 +177,145 @@ class TestNormalizeMCPResult(unittest.TestCase):
         }
         self.assertEqual(normalize_mcp_result(result), "a\nb")
 
-    def test_image_and_audio_placeholders(self):
+    def test_image_passthrough_and_audio_placeholder(self):
+        from python_agent_harness.core.models import ImagePart
+
         result = {
             "content": [
-                {"type": "image", "data": "QUJD", "mime_type": "image/png"},
+                {"type": "image", "data": PNG_B64, "mime_type": "image/png"},
                 {"type": "audio", "data": "QUJD", "mime_type": "audio/wav"},
             ],
             "is_error": False,
         }
-        text = normalize_mcp_result(result)
-        self.assertIn("image omitted", text)
-        self.assertIn("image/png", text)
-        self.assertIn("audio omitted", text)
+        out = normalize_mcp_result(result)
+        self.assertIsInstance(out, ToolResult)
+        self.assertIn(f"[image: image/png, {len(PNG)} bytes]", out)
+        self.assertIn("audio omitted", out)
+        (img,) = out.parts
+        self.assertIsInstance(img, ImagePart)
+        self.assertEqual(_image_bytes(img), PNG)
+        self.assertEqual(img.media_type, "image/png")
+
+    def test_image_held_once_as_data_url(self):
+        """Only the base64 data URL is kept, not the raw bytes too."""
+        out = normalize_mcp_result({"content": [{"type": "image", "data": PNG_B64}]})
+        (img,) = out.parts
+        self.assertIsNone(img.data)
+        self.assertEqual(img.to_api()["image_url"]["url"], f"data:image/png;base64,{PNG_B64}")
+
+    def test_image_block_bad_base64_degrades_to_placeholder(self):
+        result = {
+            "content": [{"type": "image", "data": "!!!not-base64!!!", "mime_type": "image/png"}],
+            "is_error": False,
+        }
+        out = normalize_mcp_result(result)
+        self.assertNotIsInstance(out, ToolResult)
+        self.assertIn("image omitted", out)
+
+    def test_image_only_result(self):
+        result = {
+            "content": [{"type": "image", "data": PNG_B64, "mime_type": "image/png"}],
+            "is_error": False,
+        }
+        out = normalize_mcp_result(result)
+        self.assertIsInstance(out, ToolResult)
+        self.assertEqual(str(out), f"[image: image/png, {len(PNG)} bytes]")
+        self.assertEqual(len(out.parts), 1)
+
+    def test_error_result_with_image_omits_images(self):
+        result = {
+            "content": [{"type": "image", "data": PNG_B64, "mime_type": "image/png"}],
+            "is_error": True,
+        }
+        out = normalize_mcp_result(result)
+        self.assertNotIsInstance(out, ToolResult)
+        self.assertTrue(out.startswith("Error:"))
+        self.assertIn("image omitted", out)
+        self.assertIn("tool reported an error", out)
+        self.assertNotIn("[image:", out)
+
+    def test_image_block_non_string_data_omitted(self):
+        for data in (PNG_B64.encode(), 123, [PNG_B64]):
+            result = {"content": [{"type": "image", "data": data, "mime_type": "image/png"}]}
+            out = normalize_mcp_result(result)
+            self.assertNotIsInstance(out, ToolResult, data)
+            self.assertIn("not a base64 string", out)
+
+    def test_oversized_image_rejected_before_decoding(self):
+        from python_agent_harness.tools import mcp as mcp_mod
+
+        data = base64.b64encode(PNG + b"x" * 3).decode()  # 19 bytes
+        result = {"content": [{"type": "image", "data": data, "mime_type": "image/png"}]}
+        with (
+            mock.patch.object(mcp_mod, "MCP_MAX_IMAGE_BYTES", 18),
+            mock.patch.object(mcp_mod.base64, "b64decode") as decode,
+        ):
+            out = normalize_mcp_result(result)
+        decode.assert_not_called()
+        self.assertIn("19 bytes exceeds 18 byte limit", out)
+
+    def test_image_at_size_limit_attached(self):
+        """Padding chars carry no data: an image exactly at the limit fits."""
+        from python_agent_harness.tools import mcp as mcp_mod
+
+        for extra in (0, 1, 2):  # 16/17/18 bytes: "==", "=", no padding
+            raw = PNG + b"x" * extra
+            data = base64.b64encode(raw).decode()
+            result = {"content": [{"type": "image", "data": data, "mime_type": "image/png"}]}
+            with mock.patch.object(mcp_mod, "MCP_MAX_IMAGE_BYTES", len(raw)):
+                out = normalize_mcp_result(result)
+            self.assertIsInstance(out, ToolResult, extra)
+
+    def test_decoded_size_matches_wrapped_and_padded_input(self):
+        from python_agent_harness.tools.mcp import _decoded_size
+
+        for n in range(0, 200, 7):
+            raw = b"y" * n
+            for data in (base64.b64encode(raw).decode(), base64.encodebytes(raw).decode()):
+                self.assertEqual(_decoded_size(data), n, (n, data[-6:]))
+
+    def test_long_mime_type_truncated_in_placeholder(self):
+        result = {"content": [{"type": "image", "data": "QUJD", "mime_type": "x" * 5000}]}
+        out = normalize_mcp_result(result)
+        self.assertLess(len(out), 200)
+
+    def test_image_block_line_wrapped_base64_decodes(self):
+        raw = PNG + b"x" * 100
+        data = base64.encodebytes(raw).decode()  # wrapped at 76 chars
+        self.assertIn("\n", data)
+        result = {"content": [{"type": "image", "data": data, "mime_type": "image/png"}]}
+        out = normalize_mcp_result(result)
+        self.assertIsInstance(out, ToolResult)
+        self.assertEqual(_image_bytes(out.parts[0]), raw)
+
+    def test_non_image_bytes_omitted_whatever_the_label(self):
+        """Valid base64 that is not an image must never be attached."""
+        for raw in (b"ABC", b"<svg xmlns='http://www.w3.org/2000/svg'/>", b"%PDF-1.7"):
+            data = base64.b64encode(raw).decode()
+            result = {"content": [{"type": "image", "data": data, "mime_type": "image/png"}]}
+            out = normalize_mcp_result(result)
+            self.assertNotIsInstance(out, ToolResult, raw)
+            self.assertIn("not a PNG/JPEG/GIF/WebP image", out)
+
+    def test_sniffed_type_overrides_label(self):
+        """A JPEG labelled image/png is sent as image/jpeg."""
+        jpeg = b"\xff\xd8\xff\xe0" + b"\x00" * 12
+        data = base64.b64encode(jpeg).decode()
+        result = {"content": [{"type": "image", "data": data, "mime_type": "image/png"}]}
+        out = normalize_mcp_result(result)
+        self.assertEqual(out.parts[0].media_type, "image/jpeg")
+        self.assertIn("[image: image/jpeg,", out)
+
+    def test_sniff_image_type(self):
+        from python_agent_harness.tools.mcp import sniff_image_type
+
+        self.assertEqual(sniff_image_type(PNG), "image/png")
+        self.assertEqual(sniff_image_type(b"\xff\xd8\xff\xdb"), "image/jpeg")
+        self.assertEqual(sniff_image_type(b"GIF87a..."), "image/gif")
+        self.assertEqual(sniff_image_type(b"GIF89a..."), "image/gif")
+        self.assertEqual(sniff_image_type(b"RIFF\x00\x00\x00\x00WEBPVP8 "), "image/webp")
+        self.assertIsNone(sniff_image_type(b"RIFF\x00\x00\x00\x00WAVE"))
+        self.assertIsNone(sniff_image_type(b""))
 
     def test_resource_link(self):
         result = {
@@ -339,6 +477,20 @@ class TestMCPTool(unittest.TestCase):
         result = tool.run({}, None)
         self.assertTrue(result.startswith("Error: tool mcp__github__search failed"), result)
         self.assertIn("connection refused", result)
+
+    def test_run_parallel_normalize_failure_still_delivers(self):
+        """In parallel mode an exception while converting the result must
+        become an error result, not skip deliver() and hang wait()."""
+        from python_agent_harness.tools import mcp as mcp_mod
+
+        tool = MCPTool(self.spec(), _FakeManager(), parallel=True)
+        with mock.patch.object(mcp_mod, "normalize_mcp_result", side_effect=TypeError("bad")):
+            pending = tool.run({}, None)
+            self.assertIsInstance(pending, PendingToolResult)
+            self.assertTrue(pending._event.wait(5), "deliver() was never called")
+        result = pending.wait()
+        self.assertTrue(result.startswith("Error: tool mcp__github__search failed"), result)
+        self.assertIn("bad", result)
 
     def test_run_parallel_returns_pending(self):
         manager = _FakeManager(
@@ -514,8 +666,9 @@ class TestMCPManagerIntegration(unittest.TestCase):
         rich = tools["mcp__demo__rich"]
         text = rich.run({}, None)
         self.assertIn("line1", text)
-        self.assertIn("image omitted", text)
+        self.assertIn("[image: image/png,", text)
         self.assertIn('"count": 1', text)
+        self.assertEqual(len(text.parts), 1)
         fail = tools["mcp__demo__fail"]
         self.assertTrue(fail.run({}, None).startswith("Error:"))
 

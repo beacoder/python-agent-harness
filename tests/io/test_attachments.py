@@ -529,6 +529,22 @@ class TestSessionPersistenceMultimodal(unittest.TestCase):
         self.assertIn("what is this", text)
         self.assertIn("it's a test", text)
 
+    def test_tool_media_followup_not_persisted_as_user_turn(self):
+        """A tool's media follow-up is not a user turn: its tool message
+        is dropped on restore, so persisting the media alone would leave
+        a stray user message."""
+        from python_agent_harness.session.session import Session
+
+        messages = [
+            Message(role="user", content="look"),
+            Message(role="tool", content="[image attached]", tool_call_id="1", name="Read"),
+            Message(role="user", content=[ImagePart(data=b"x")], injected=True),
+        ]
+        dummy = type("Dummy", (), {"_conversation_text": Session._conversation_text})()
+        text = dummy._conversation_text(messages)
+        self.assertIn("**user**: look", text)
+        self.assertNotIn("image attachment", text)
+
     def test_image_path_noted_in_conversation_text(self):
         """When the image came from a path, the placeholder records it."""
         from python_agent_harness.session.session import Session

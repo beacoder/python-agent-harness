@@ -59,6 +59,37 @@ class TestTuiRender(unittest.TestCase):
         out2 = buf2.getvalue()
         self.assertIn("✗ bash result:", out2)
 
+    def test_tool_result_shows_attached_image_count(self):
+        """A tool result whose images were delivered shows a 📎 count; the
+        injected media message itself is not rendered as a user row."""
+        tui, buf = make_tui()
+        tui.session.last_messages = [
+            Message(role="user", content="look"),
+            Message(
+                role="assistant",
+                content="",
+                tool_calls=[
+                    ToolCall(id="1", name="Shot", arguments="{}", image_count=2),
+                    ToolCall(id="2", name="Shot", arguments="{}", image_count=1),
+                    ToolCall(id="3", name="Shot", arguments="{}"),
+                ],
+            ),
+            Message(
+                role="tool", content="[image: image/png, 9 bytes]", tool_call_id="1", name="Shot"
+            ),
+            Message(
+                role="tool", content="[image: image/png, 9 bytes]", tool_call_id="2", name="Shot"
+            ),
+            Message(role="tool", content="none", tool_call_id="3", name="Shot"),
+            Message(role="user", content=[ImagePart(data=b"x")] * 3, injected=True),
+        ]
+        tui.console.print(tui._render_conversation())
+        out = buf.getvalue()
+        self.assertIn("📎 2 images attached", out)
+        self.assertIn("📎 1 image attached", out)
+        self.assertEqual(out.count("📎"), 2)
+        self.assertEqual(out.count("user:"), 1)
+
     def test_frame_includes_status_bar(self):
         """The full frame (used by Live and idle loop) must show the status bar."""
         tui, buf = make_tui()

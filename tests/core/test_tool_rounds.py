@@ -1,6 +1,7 @@
 """End-to-end agent loop tests with a fake client and fake session."""
 
 import sys
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -240,6 +241,473 @@ class TestToolRounds(unittest.TestCase):
             ],
         )
         self.assertEqual([m.role for m in loop._salvage_messages()], ["user"])
+        # the injected image follow-up belongs to the round it was
+        # delivered with: it must NOT close (and truncate) an open round
+        from python_agent_harness.core.models import ImagePart
+        from python_agent_harness.core.tool_runner import is_injected_media_message
+
+        img_msg = Message(
+            role="user", content=[ImagePart(data=b"x", media_type="image/png")], injected=True
+        )
+        self.assertTrue(is_injected_media_message(img_msg))
+        # a1's round is still OPEN (two calls, only t1 delivered):
+        # the injected image follow-up after t1 must not count as a
+        # foreign message — without the skip, salvage would truncate
+        # to ["user"] at the image message's position
+        a1b = Message(
+            role="assistant",
+            content="",
+            tool_calls=[
+                ToolCall(id="1", name="Read", arguments="{}"),
+                ToolCall(id="2", name="Read", arguments="{}"),
+            ],
+        )
+        t2 = Message(role="tool", content="r2", tool_call_id="2", name="Read")
+        loop = AgentLoop(
+            session,
+            messages=[
+                Message(role="user", content="u"),
+                a1b,
+                t1,
+                img_msg,
+                t2,
+                Message(role="assistant", content="text"),
+            ],
+        )
+        self.assertEqual(
+            [m.role for m in loop._salvage_messages()],
+            ["user", "assistant", "tool", "user", "tool", "assistant"],
+        )
+
+
+class TestToolResultImages(unittest.TestCase):
+    """A tool result carrying images is delivered as the string tool
+    message plus a harness-injected user message with the ImageParts
+    (backends only accept string content in role="tool" messages)."""
+
+    def _loop_with_image_tool(self):
+        from python_agent_harness.core.models import ImagePart
+        from python_agent_harness.tools.base import ToolResult
+
+        session = RecordingSession()
+        session.supports_image_input = True
+        session.tools_enabled = False
+        session.client.script = [
+            (
+                "",
+                [ToolCall(id="1", name="Read", arguments='{"file_path": "/tmp/a.py"}')],
+            ),
+            "done",
+        ]
+        img = ImagePart(data=b"png-bytes", media_type="image/png")
+        session.execute_tool = lambda name, args, call_id=None: ToolResult("result of Read", [img])
+        return session, AgentLoop(session, messages=[Message(role="user", content="go")])
+
+    def test_image_result_delivers_tool_message_plus_injected_user(self):
+        session, loop = self._loop_with_image_tool()
+        self.assertEqual(loop.run(), "done")
+        tool_msgs = [m for m in loop.messages if m.role == "tool"]
+        self.assertEqual(len(tool_msgs), 1)
+        self.assertEqual(tool_msgs[0].content, "result of Read")
+        self.assertEqual(tool_msgs[0].tool_call_id, "1")
+        # the image rides on the injected user message right after
+        from python_agent_harness.core.models import ImagePart
+        from python_agent_harness.core.tool_runner import is_injected_media_message
+
+        idx = loop.messages.index(tool_msgs[0])
+        nxt = loop.messages[idx + 1]
+        self.assertTrue(is_injected_media_message(nxt))
+        self.assertEqual(nxt.content, [ImagePart(data=b"png-bytes", media_type="image/png")])
+        self.assertTrue(nxt.injected)
+        # the injected message is mirrored onto the shared session
+        self.assertIn(nxt, session.last_messages)
+
+    def test_plain_string_result_has_no_injected_followup(self):
+        from python_agent_harness.core.tool_runner import is_injected_media_message
+
+        session = RecordingSession()
+        session.supports_image_input = True
+        session.tools_enabled = False
+        session.client.script = [
+            (
+                "",
+                [ToolCall(id="1", name="Read", arguments='{"file_path": "/tmp/a.py"}')],
+            ),
+            "done",
+        ]
+        loop = AgentLoop(session, messages=[Message(role="user", content="go")])
+        self.assertEqual(loop.run(), "done")
+        self.assertFalse(any(is_injected_media_message(m) for m in loop.messages))
+
+    def test_tool_result_is_a_str(self):
+        """ToolResult subclasses str: existing string handling works."""
+        from python_agent_harness.tools.base import ToolResult
+
+        r = ToolResult("hello")
+        self.assertEqual(r, "hello")
+        self.assertEqual(r.text, "hello")
+        self.assertEqual(r.parts, [])
+        self.assertTrue(r.startswith("hel"))
+
+    def test_empty_text_result_keeps_its_parts(self):
+        """An empty-text ToolResult is falsy (str subclass): wait() must
+        not use `or`, which would silently drop the media parts."""
+        from python_agent_harness.core.models import ImagePart
+        from python_agent_harness.tools.base import PendingToolResult, ToolResult
+
+        img = ImagePart(data=b"x", media_type="image/png")
+        p = PendingToolResult()
+        p.deliver(ToolResult("", [img]))
+        result = p.wait()
+        self.assertEqual(len(result.parts), 1)
+        self.assertEqual(result.parts[0], img)
+
+    def test_empty_text_result_still_delivers_media(self):
+        """A tool returning only an image (no text) must still deliver
+        the injected media message."""
+        from python_agent_harness.core.models import ImagePart
+        from python_agent_harness.core.tool_runner import is_injected_media_message
+        from python_agent_harness.tools.base import ToolResult
+
+        session = RecordingSession()
+        session.supports_image_input = True
+        session.tools_enabled = False
+        session.client.script = [
+            ("", [ToolCall(id="1", name="Read", arguments='{"file_path": "/tmp/a.png"}')]),
+            "done",
+        ]
+        img = ImagePart(data=b"png", media_type="image/png")
+        session.execute_tool = lambda name, args, call_id=None: ToolResult("", [img])
+        loop = AgentLoop(session, messages=[Message(role="user", content="go")])
+        self.assertEqual(loop.run(), "done")
+        self.assertTrue(any(is_injected_media_message(m) for m in loop.messages))
+
+    def test_subagent_budget_exhaustion_detected_after_media_followup(self):
+        """_handle_done's mid-round check must skip the injected media
+        message: the round still ended on a tool result."""
+        from python_agent_harness.core.models import ImagePart
+
+        session = RecordingSession()
+        session.supports_image_input = True
+        loop = AgentLoop(session, messages=[Message(role="user", content="go")])
+        loop.messages = [
+            Message(role="user", content="go"),
+            Message(
+                role="assistant",
+                content="",
+                tool_calls=[ToolCall(id="1", name="Read", arguments="{}")],
+            ),
+            Message(role="tool", content="", tool_call_id="1", name="Read"),
+            Message(
+                role="user", content=[ImagePart(data=b"x", media_type="image/png")], injected=True
+            ),
+        ]
+        loop._handle_done()
+        self.assertIn("budget exhausted mid-tool-round", loop.result or "")
+
+    def _multi_call_media_loop(self, image_ids):
+        """A 3-call round where calls in IMAGE_IDS return one image each."""
+        from python_agent_harness.core.models import ImagePart
+        from python_agent_harness.tools.base import ToolResult
+
+        session = RecordingSession()
+        session.supports_image_input = True
+        session.tools_enabled = False
+        session.client.script = [
+            (
+                "",
+                [
+                    ToolCall(id=i, name="Read", arguments=f'{{"file_path": "/tmp/{i}"}}')
+                    for i in ("1", "2", "3")
+                ],
+            ),
+            "done",
+        ]
+
+        def execute(name, args, call_id=None):
+            if call_id in image_ids:
+                return ToolResult(f"r{call_id}", [ImagePart(data=call_id.encode())])
+            return f"r{call_id}"
+
+        session.execute_tool = execute
+        return session, AgentLoop(session, messages=[Message(role="user", content="go")])
+
+    def test_multi_call_round_media_follows_last_tool_message(self):
+        """Nothing may sit between one round's tool messages (OpenAI-style
+        backends reject it): all media goes on ONE injected message after
+        the round's last tool result, in call order."""
+        from python_agent_harness.core.tool_runner import is_injected_media_message
+
+        session, loop = self._multi_call_media_loop({"1", "3"})
+        self.assertEqual(loop.run(), "done")
+        shape = [(m.role, m.tool_call_id) for m in loop.messages]
+        self.assertEqual(
+            shape,
+            [
+                ("user", None),
+                ("assistant", None),
+                ("tool", "1"),
+                ("tool", "2"),
+                ("tool", "3"),
+                ("user", None),
+                ("assistant", None),
+            ],
+        )
+        media = loop.messages[5]
+        self.assertTrue(is_injected_media_message(media))
+        self.assertEqual([p.data for p in media.content], [b"1", b"3"])
+        self.assertIn(media, session.last_messages)
+        calls = loop.messages[1].tool_calls
+        self.assertEqual([c.image_count for c in calls], [1, 0, 1])
+
+    def test_media_of_first_call_only_not_interleaved(self):
+        """Regression: an image from a non-last call must not land
+        between that call's tool message and the next one."""
+        _, loop = self._multi_call_media_loop({"1"})
+        self.assertEqual(loop.run(), "done")
+        roles = [m.role for m in loop.messages]
+        self.assertEqual(roles, ["user", "assistant", "tool", "tool", "tool", "user", "assistant"])
+
+    def test_cancel_mid_delivery_drops_collected_media(self):
+        """A round cancelled mid-delivery must not leak its collected
+        media into the next round's delivery."""
+        from python_agent_harness.core.models import ImagePart
+        from python_agent_harness.core.tool_runner import is_injected_media_message
+        from python_agent_harness.tools.base import ToolResult
+
+        session = RecordingSession()
+        session.supports_image_input = True
+        session.tools_enabled = False
+        loop = AgentLoop(session, messages=[Message(role="user", content="go")])
+        calls = [
+            ToolCall(id="1", name="Read", arguments="{}"),
+            ToolCall(id="2", name="Read", arguments="{}"),
+        ]
+        loop.pending = list(calls)
+        loop.info["tool_result"] = {"1": ToolResult("r1", [ImagePart(data=b"x")]), "2": "r2"}
+        orig = AgentLoop._deliver_tool_result
+
+        def cancelling_deliver(self_, p, result):
+            orig(self_, p, result)
+            session.cancel()
+
+        with mock.patch.object(AgentLoop, "_deliver_tool_result", cancelling_deliver):
+            loop._deliver_results()
+        self.assertFalse(any(is_injected_media_message(m) for m in loop.messages))
+        # nothing left over for the next round's flush
+        self.assertEqual(loop._tool_runner._round_media, [])
+
+    def _deliver_media_with_hook(self, after_tool, text="shot"):
+        from python_agent_harness.core.models import ImagePart
+        from python_agent_harness.tools.base import ToolResult
+
+        session = RecordingSession()
+        session.supports_image_input = True
+        session.hooks = mock.Mock()
+        session.hooks.after_tool.side_effect = after_tool
+        loop = AgentLoop(session, messages=[Message(role="user", content="go")])
+        call = ToolCall(id="1", name="mcp__x__shot", arguments="{}")
+        loop.pending = [call]
+        loop.info["tool_result"] = {"1": ToolResult(text, [ImagePart(data=b"x")])}
+        loop._deliver_results()
+        return loop, call
+
+    def test_hook_on_empty_text_result(self):
+        """Empty text is a prefix of everything: feedback keeps the media,
+        a rewrite still drops it."""
+        from python_agent_harness.core.tool_runner import is_injected_media_message
+
+        loop, _ = self._deliver_media_with_hook(lambda *a: f"{a[-1]}\n\n[feedback]", text="")
+        self.assertTrue(is_injected_media_message(loop.messages[-1]))
+        loop, call = self._deliver_media_with_hook(lambda *a: "redacted", text="")
+        self.assertFalse(any(is_injected_media_message(m) for m in loop.messages))
+        self.assertEqual(call.image_count, 0)
+
+    # -- dispatch paths, model support, budget -----------------------------
+    def _image_round(self, calls, execute, vision=True, script_tail=("done",)):
+        session = RecordingSession()
+        session.tools_enabled = False
+        session.supports_image_input = vision
+        session.client.script = [("", calls), *script_tail]
+        session.execute_tool = execute
+        loop = AgentLoop(session, messages=[Message(role="user", content="go")])
+        self.assertEqual(loop.run(), "done")
+        return session, loop
+
+    def test_media_survives_every_dispatch_path(self):
+        """Sequential sync, async (PendingToolResult) and parallel-readonly
+        dispatch all deliver a ToolResult's images."""
+        from python_agent_harness.core.models import ImagePart
+        from python_agent_harness.core.tool_runner import is_injected_media_message
+        from python_agent_harness.tools.base import PendingToolResult, ToolResult
+
+        def sync(name, args, call_id=None):
+            return ToolResult(f"r{call_id}", [ImagePart(data=call_id.encode())])
+
+        def async_(name, args, call_id=None):
+            pending = PendingToolResult()
+            threading.Thread(target=lambda: pending.deliver(sync(name, args, call_id))).start()
+            return pending
+
+        bash = '{"command": "x"}'
+        read = '{"file_path": "/tmp/a"}'
+        cases = {
+            "sync": ([ToolCall(id="1", name="Bash", arguments=bash)], sync),
+            "async": ([ToolCall(id="1", name="Bash", arguments=bash)], async_),
+            "parallel": (
+                [
+                    ToolCall(id="1", name="Read", arguments=read),
+                    ToolCall(id="2", name="Read", arguments=read),
+                ],
+                sync,
+            ),
+        }
+        for label, (calls, execute) in cases.items():
+            with self.subTest(label):
+                _, loop = self._image_round(calls, execute)
+                media = [m for m in loop.messages if is_injected_media_message(m)]
+                self.assertEqual(len(media), 1)
+                self.assertEqual([p.data for p in media[0].content], [c.id.encode() for c in calls])
+                self.assertEqual(
+                    [m.content for m in loop.messages if m.role == "tool"],
+                    [f"r{c.id}" for c in calls],
+                )
+
+    def test_text_only_model_gets_note_not_media_message(self):
+        """No stray user turn for a model that cannot see images: the tool
+        text says the image was not shown, and nothing image-related is sent."""
+        from python_agent_harness.core.models import ImagePart
+        from python_agent_harness.tools.base import ToolResult
+
+        session, loop = self._image_round(
+            [ToolCall(id="1", name="Read", arguments='{"file_path": "/tmp/a"}')],
+            lambda n, a, call_id=None: ToolResult(
+                "[image: image/png, 1 bytes]", [ImagePart(data=b"x")]
+            ),
+            vision=False,
+        )
+        self.assertEqual(
+            [m.role for m in loop.messages], ["user", "assistant", "tool", "assistant"]
+        )
+        self.assertIn(
+            "1 image not shown: model does not support image input", loop.messages[2].content
+        )
+        self.assertEqual(loop.messages[1].tool_calls[0].image_count, 0)
+        # the request after the tool round has no user turn after the tool result
+        sent = session.client.calls[-1]
+        self.assertEqual([m["role"] for m in sent], ["user", "assistant", "tool"])
+
+    def test_subagent_uses_subagent_image_support(self):
+        from python_agent_harness.core.models import ImagePart
+        from python_agent_harness.tools.base import ToolResult
+
+        session = RecordingSession()
+        session.supports_image_input = True
+        session.subagent_supports_image_input = False
+        loop = AgentLoop(session, messages=[Message(role="user", content="go")], top_level=False)
+        loop.pending = [ToolCall(id="1", name="Read", arguments="{}")]
+        loop.info["tool_result"] = {"1": ToolResult("shot", [ImagePart(data=b"x")])}
+        loop._deliver_results()
+        self.assertEqual(loop.messages[-1].role, "tool")
+        self.assertIn("not shown: model does not support image input", loop.messages[-1].content)
+
+    def test_round_image_budget_drops_excess_with_note(self):
+        from python_agent_harness.core.models import ImagePart
+        from python_agent_harness.core.tool_runner import is_injected_media_message
+        from python_agent_harness.session import config as cfg
+        from python_agent_harness.tools.base import ToolResult
+
+        read = '{"file_path": "/tmp/a"}'
+        calls = [ToolCall(id=str(i), name="Read", arguments=read) for i in (1, 2, 3)]
+
+        def execute(name, args, call_id=None):
+            return ToolResult(f"r{call_id}", [ImagePart(data=b"ab"), ImagePart(data=b"cd")])
+
+        with self.subTest("count"), mock.patch.object(cfg, "TOOL_IMAGE_MAX_COUNT", 3):
+            _, loop = self._image_round(calls, execute)
+            tools = [m for m in loop.messages if m.role == "tool"]
+            self.assertEqual([c.image_count for c in loop.messages[1].tool_calls], [2, 1, 0])
+            self.assertNotIn("not shown", tools[0].content)
+            self.assertIn("1 image not shown: per-round image limit reached", tools[1].content)
+            self.assertIn("2 images not shown: per-round image limit reached", tools[2].content)
+            (media,) = [m for m in loop.messages if is_injected_media_message(m)]
+            self.assertEqual(len(media.content), 3)
+        calls = [ToolCall(id=str(i), name="Read", arguments=read) for i in (1, 2, 3)]
+        with self.subTest("bytes"), mock.patch.object(cfg, "TOOL_IMAGE_MAX_BYTES", 5):
+            _, loop = self._image_round(calls, execute)
+            self.assertEqual([c.image_count for c in loop.messages[1].tool_calls], [2, 0, 0])
+
+    def test_history_image_budget_evicts_oldest_media(self):
+        """Across rounds the oldest tool media message is evicted whole, the
+        new one says so, and tool messages stay contiguous."""
+        from python_agent_harness.core.models import ImagePart, TextPart
+        from python_agent_harness.core.tool_runner import is_injected_media_message
+        from python_agent_harness.session import config as cfg
+        from python_agent_harness.tools.base import ToolResult
+
+        def read(i):
+            return ToolCall(id=str(i), name="Read", arguments='{"file_path": "/tmp/a"}')
+
+        def execute(name, args, call_id=None):
+            img = ImagePart(data=call_id.encode())
+            return ToolResult(f"r{call_id}", [img, img])
+
+        with mock.patch.object(cfg, "TOOL_IMAGE_MAX_COUNT", 3):
+            session, loop = self._image_round(
+                [read(1)], execute, script_tail=(("", [read(2)]), "done")
+            )
+        media = [m for m in loop.messages if is_injected_media_message(m)]
+        self.assertEqual(len(media), 1)
+        note, *images = media[0].content
+        self.assertIsInstance(note, TextPart)
+        self.assertIn("2 images from earlier tool results removed", note.text)
+        self.assertEqual([p.data for p in images], [b"2", b"2"])
+        self.assertEqual(
+            [m.role for m in loop.messages],
+            ["user", "assistant", "tool", "assistant", "tool", "user", "assistant"],
+        )
+        self.assertEqual(session.last_messages, loop.messages)
+
+    def test_cancel_after_last_result_drops_media(self):
+        """A cancel landing after the last result but before the flush
+        must not append the media message."""
+        from python_agent_harness.core.models import ImagePart
+        from python_agent_harness.core.tool_runner import is_injected_media_message
+        from python_agent_harness.tools.base import ToolResult
+
+        session = RecordingSession()
+        session.supports_image_input = True
+        loop = AgentLoop(session, messages=[Message(role="user", content="go")])
+        loop.pending = [ToolCall(id="1", name="Read", arguments="{}")]
+        loop.info["tool_result"] = {"1": ToolResult("r1", [ImagePart(data=b"x")])}
+        orig = AgentLoop._deliver_tool_result
+
+        def deliver_then_cancel(self_, p, result):
+            orig(self_, p, result)
+            session.cancel()
+
+        with mock.patch.object(AgentLoop, "_deliver_tool_result", deliver_then_cancel):
+            loop._deliver_results()
+        self.assertFalse(any(is_injected_media_message(m) for m in loop.messages))
+        self.assertEqual(loop._tool_runner._round_media, [])
+
+    def test_hook_feedback_keeps_media(self):
+        """tool.after feedback is appended: the images still belong to the result."""
+        from python_agent_harness.core.tool_runner import is_injected_media_message
+
+        loop, call = self._deliver_media_with_hook(lambda *a: f"{a[-1]}\n\n[feedback]")
+        self.assertTrue(is_injected_media_message(loop.messages[-1]))
+        self.assertEqual(call.image_count, 1)
+
+    def test_hook_rewritten_result_drops_media(self):
+        """A hook that replaces the result (redact/block) must not let the
+        original images through."""
+        from python_agent_harness.core.tool_runner import is_injected_media_message
+
+        loop, call = self._deliver_media_with_hook(lambda *a: "Error: redacted")
+        self.assertEqual(loop.messages[-1].content, "Error: redacted")
+        self.assertFalse(any(is_injected_media_message(m) for m in loop.messages))
+        self.assertEqual(call.image_count, 0)
 
 
 class TestParallelReadonly(unittest.TestCase):

@@ -536,6 +536,12 @@ class RenderMixin:
                 row = Text(style="dim")
                 row.append(f"{marker} {name} result{elapsed}:", style=marker_style)
                 row.append(f"\n{preview}")
+                # media rides on one injected user message after the
+                # round's tool results — surface it here, not as a user row
+                if call is not None and call.image_count:
+                    count = call.image_count
+                    noun = "image" if count == 1 else "images"
+                    row.append(f" [📎 {count} {noun} attached]", style="cyan")
                 rows.append(row)
                 if call is not None and call.diff:
                     rows.append(render_diff(sanitize_terminal(call.diff)))
