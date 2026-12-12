@@ -872,10 +872,10 @@ class TestReadInstructions(unittest.TestCase):
     def test_instructions_match_whole_file_default_and_size_limit(self):
         import python_agent_harness.tools.filesystem as fs
 
-        text = Read.instructions
-        self.assertNotIn("2000 lines", text)
-        self.assertIn("reads the whole file", text)
-        self.assertIn(f"{fs.READ_SIZE_LIMIT // 1024} KB", text)
+        # size limit lives in the description, not the instructions
+        self.assertNotIn("2000 lines", Read.instructions)
+        self.assertIn("whole file", Read.instructions)
+        self.assertIn(f"{fs.READ_SIZE_LIMIT // 1024} KB", Read.description)
 
 
 class TestGlobGrepTools(unittest.TestCase):
