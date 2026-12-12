@@ -26,7 +26,7 @@ from .filesystem import READ_SIZE_LIMIT, _spool
 class Read(Tool):
     name = "Read"
     is_readonly = True
-    instructions = f"""\
+    instructions = """\
 **When to use `Read`:**
 - You need to examine file contents
 - Before editing any file (required)
