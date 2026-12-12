@@ -53,11 +53,9 @@ __all__ = [
 
 def default_registry() -> Registry:
     reg = Registry()
-    # macOS ships a BSD `patch` that rejects well-formed hunks and no
-    # `tree`; Windows lacks `tree`/rg but Git Bash ships GNU patch
-    # (EditWin prefers it, falling back to the Python applier).  The
-    # platform variants register under the same tool names so callers
-    # are platform-independent.
+    # macOS and Windows lack GNU `patch` and `tree`, macOS git lacks PCRE,
+    # Windows lacks /bin/sh and rg/grep.  The platform variants register
+    # under the same tool names so callers are platform-independent.
     _mac = sys.platform == "darwin"
     _win = sys.platform == "win32"
     edit_tool = EditWin() if _win else EditMac() if _mac else Edit()

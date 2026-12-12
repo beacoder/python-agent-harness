@@ -40,11 +40,10 @@ from tests.support import symlink_or_skip
 
 
 def edit_tool() -> Edit:
-    """The Edit tool active on this platform: Linux and Windows shell
-    out to GNU `patch` when it is on PATH (Git for Windows ships it;
-    EditWin falls back to the Python applier without it), macOS always
-    uses the built-in Python diff applier because Apple's BSD patch
-    rejects well-formed hunks that GNU patch accepts."""
+    """The Edit tool active on this platform: Linux uses the patch
+    binary, macOS the built-in Python diff applier (Apple's BSD patch
+    rejects well-formed hunks that GNU patch accepts), and Windows the
+    CRLF-aware Python applier."""
     if sys.platform == "win32":
         return EditWin()
     return EditMac() if sys.platform == "darwin" else Edit()
