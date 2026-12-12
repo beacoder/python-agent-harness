@@ -22,7 +22,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))  # repo root
 from rich.console import Console
 
 from python_agent_harness.core.models import Message, ToolCall
-from python_agent_harness.io.attachments import parse_at_references
 from python_agent_harness.tui.render import safe_markup, sanitize_terminal
 from tests.support import plan_cleanup  # noqa: F401,E402  (side-effect: auto-remove /tmp plan dirs)
 from tests.support.tui_test_utils import make_tui
@@ -68,16 +67,6 @@ class TestSanitizeTerminal(unittest.TestCase):
 
 
 class TestTuiMarkupInjection(unittest.TestCase):
-    def test_bracketed_attachment_error_prints_and_does_not_raise(self):
-        """The exact core.py path: a missing @file whose name contains a
-        closing-tag lookalike."""
-        _text, _atts, errors = parse_at_references("summarize @notes[/draft].md please", "/tmp")
-        self.assertTrue(errors)
-        console, buf = _plain_console()
-        for err in errors:
-            console.print(f"[red]@{safe_markup(err.path)}: {safe_markup(err.message)}[/red]")
-        self.assertIn("@notes[/draft].md", buf.getvalue())
-
     def test_model_written_todo_with_brackets_renders(self):
         tui, buf = make_tui()
         tui.session.todos = [{"content": "fix parser for [/tmp] paths", "status": "pending"}]
@@ -104,7 +93,7 @@ class TestTuiMarkupInjection(unittest.TestCase):
         like Ctrl-C -- before the error reaches the main loop."""
         tui, _ = make_tui()
         restored = mock.Mock()
-        handle = mock.Mock(errors=[], warnings=[], display_text="hi", seq=1)
+        handle = mock.Mock(warnings=[], display_text="hi", seq=1)
         with (
             mock.patch.object(tui._controller, "submit", return_value=handle),
             mock.patch.object(tui._controller, "cancel") as cancel,

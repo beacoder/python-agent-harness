@@ -67,8 +67,10 @@ NUDGE_MESSAGE = (
 # history (oldest tool images are evicted first): every image is re-sent on
 # each request, and providers cap request size and image count.  Each image
 # is separately capped at 20 MiB where it is loaded (MAX_IMAGE_SIZE).
+# Counted in raw bytes but sent as base64 (x4/3): 32 MiB is ~43 MB on the
+# wire, which must stay under the provider's request limit with the text.
 TOOL_IMAGE_MAX_COUNT = 8
-TOOL_IMAGE_MAX_BYTES = 100 * 1024 * 1024
+TOOL_IMAGE_MAX_BYTES = 32 * 1024 * 1024
 
 # ---- compaction -----------------------------------------------------------
 COMPACT_HEADER = "**[Compacted Summary]**\n\n"

@@ -54,7 +54,7 @@ though not file-for-file: a package's tests are grouped by concern, not by modul
 | `tui/` | Rich rendering, prompt_toolkit input, mouse, stdin watch |
 | `llm/` | `client.py` — `LLMClient` Protocol + OpenAI-compatible `Client` |
 | `prompts/` | Markdown prompt assets shipped as package data, plus `core.py` assembly |
-| `io/`, `mcp/` | Paths/attachments/persistence; optional MCP client |
+| `io/`, `mcp/` | Paths/image loading/persistence; optional MCP client |
 
 ### The FSM (`core/agent.py`)
 

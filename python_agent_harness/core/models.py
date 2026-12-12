@@ -79,9 +79,9 @@ class ImagePart:
     and when both are, ``url`` wins.  Provider-specific conversion happens
     in ``to_api()`` only, at the API serialization boundary.
 
-    ``path`` (when set) is metadata only — never sent to the API — so
-    session persistence can re-attach the image on restore; images that
-    did not originate from a path (drag-drop, URLs) leave it None.
+    ``path`` (when set) is metadata only — never sent to the API —
+    recording the file the image was read from; images that did not
+    originate from a file leave it None.
     """
 
     data: bytes | None = None

@@ -7,13 +7,12 @@ headless/CI view later) talks only to the controller — never to the
 session directly — so the concrete view is swappable without touching
 the model or the controller.
 
-The controller also owns the run lifecycle: ``submit()`` parses
-``@file`` references, builds the user message, bumps the run
-generation, and spawns the worker thread that drives the agent loop.
-A view calls ``submit(text)`` and then drives its own display loop on
-the returned ``RunHandle`` (the worker thread).  This is what makes a
-headless/CI view possible: it can submit runs and collect output
-without the Rich TUI.
+The controller also owns the run lifecycle: ``submit()`` builds the
+user message, bumps the run generation, and spawns the worker thread
+that drives the agent loop.  A view calls ``submit(text)`` and then
+drives its own display loop on the returned ``RunHandle`` (the worker
+thread).  This is what makes a headless/CI view possible: it can
+submit runs and collect output without the Rich TUI.
 """
 
 from __future__ import annotations
@@ -24,7 +23,6 @@ from typing import Any
 
 from ..core.agent import run_agent_loop
 from ..core.models import Message, api_safe
-from ..io.attachments import AttachmentError
 from ..io.text_filter import strip_final_check
 from ..llm.client import model_family
 from ..session import config
@@ -44,16 +42,14 @@ class RunHandle:
     when the run finishes.  ``seq`` is the run's generation number
     (matches ``Controller.run_generation`` at submit time); a view can
     use it to detect staleness.  ``display_text`` is the user-facing
-    text for the round (without image data).  ``errors`` are the
-    ``@file`` validation failures the view should surface; ``warnings``
-    are non-fatal notices (e.g. the active model cannot see the
-    attached images).
+    text for the round.  ``warnings`` are non-fatal notices for the
+    view; nothing raises one today, but the field stays because the
+    exec stream's ``start`` line carries it.
     """
 
     worker: threading.Thread
     seq: int
     display_text: str
-    errors: list[AttachmentError]
     warnings: list[str]
 
 
@@ -225,10 +221,6 @@ class Controller:
         return self._session.system_prompt
 
     @property
-    def supports_image_input(self) -> bool:
-        return self._session.supports_image_input
-
-    @property
     def config_path(self) -> str | None:
         return self._session.config_path
 
@@ -336,27 +328,20 @@ class Controller:
         restore: Any = None,
         max_rounds: int | None = None,
         timeout: float | None = None,
-    ) -> RunHandle | None:
+    ) -> RunHandle:
         """Start an agent run in a worker thread; return its handle.
 
-        TEXT may be a plain string (parsed for ``@file`` references
-        here) or a pre-built Message (slash commands that already
-        parsed their kickoff's ``@file`` references pass the Message
-        directly).  SYSTEM overrides the session's system prompt for
-        this run only.  RESTORE (if given) runs when the run finishes
-        — used by slash commands to put back state they borrowed
-        (e.g. project_dir).  MAX_ROUNDS (when given) opts this
-        unattended run into a round budget; TIMEOUT sets a wall-clock
-        limit — both default to the interactive behavior (unbounded),
-        and both apply to the top-level loop only.
-
-        Returns None when the text was only failed ``@file``
-        references with nothing else to send (the view surfaces the
-        validation errors from the handle).
+        TEXT may be a plain string or a pre-built Message (slash
+        commands pass the Message directly).  SYSTEM overrides the
+        session's system prompt for this run only.  RESTORE (if given)
+        runs when the run finishes — used by slash commands to put back
+        state they borrowed (e.g. project_dir).  MAX_ROUNDS (when
+        given) opts this unattended run into a round budget; TIMEOUT
+        sets a wall-clock limit — both default to the interactive
+        behavior (unbounded), and both apply to the top-level loop
+        only.
         """
-        user_msg, display_text, errors, warnings = self._build_user_message(text)
-        if user_msg is None:
-            return None
+        user_msg, display_text = self._build_user_message(text)
         # A new top-level run starts here: drop any todo list left over
         # from a previous run so a finished task's todos don't stay
         # pinned into the next task.
@@ -389,28 +374,17 @@ class Controller:
             worker=worker,
             seq=seq,
             display_text=display_text,
-            errors=errors,
-            warnings=warnings,
+            warnings=[],
         )
 
-    def _build_user_message(
-        self, text: str | Message
-    ) -> tuple[Message | None, str, list[AttachmentError], list[str]]:
+    def _build_user_message(self, text: str | Message) -> tuple[Message, str]:
         """Build the user message for a run from raw input.
 
-        Thin adapter over ``UserMessageBuilder``: ``submit`` destructures
-        the result into the ``RunHandle`` fields, so the tuple shape is
-        kept locally while the construction logic itself (attachment
-        parsing, multimodal part assembly, image warnings) lives in
-        ``message_builder.py`` where it is testable without a session.
+        Thin adapter over ``UserMessageBuilder``, which is testable
+        without a session.
         """
-        builder = UserMessageBuilder(
-            project_dir=str(self.project_dir),
-            model=self.model,
-            supports_image_input=self.supports_image_input,
-        )
-        built = builder.build(text)
-        return built.message, built.display_text, built.errors, built.warnings
+        built = UserMessageBuilder().build(text)
+        return built.message, built.display_text
 
     def _run_worker(
         self,

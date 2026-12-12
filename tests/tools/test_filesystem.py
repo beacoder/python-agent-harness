@@ -878,6 +878,34 @@ class TestReadInstructions(unittest.TestCase):
         self.assertIn(f"{fs.READ_SIZE_LIMIT // 1024} KB", Read.description)
 
 
+class TestReadWebUrl(unittest.TestCase):
+    """Read is local-only: a web URL is refused without any network request."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_url_refused_not_fetched(self):
+        from python_agent_harness.tools.base import ToolResult
+
+        for url in ("http://127.0.0.1:8000/shot.png", "https://example.com/shot.png"):
+            with mock.patch("httpx.Client", side_effect=AssertionError("network used")):
+                out = Read().run({"file_path": url}, ToolContext())
+            self.assertNotIsInstance(out, ToolResult)
+            self.assertTrue(out.startswith("Error:"), out)
+            self.assertIn("local files only", out)
+
+    def test_non_url_path_unchanged(self):
+        """A plain file path is not treated as a URL."""
+        p = os.path.join(self.tmp.name, "x.txt")
+        with open(p, "w") as f:
+            f.write("hello")
+        out = Read().run({"file_path": p}, ToolContext())
+        self.assertEqual(out, "hello")
+
+
 class TestGlobGrepTools(unittest.TestCase):
     """End-to-end Glob/Grep behavior against real backends: the git-aware
     branch (git ls-files / git grep) and the tree / plain-grep fallbacks,

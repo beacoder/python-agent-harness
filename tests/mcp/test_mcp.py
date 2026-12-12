@@ -307,7 +307,7 @@ class TestNormalizeMCPResult(unittest.TestCase):
         self.assertIn("[image: image/jpeg,", out)
 
     def test_one_detector_and_limit_for_every_image_source(self):
-        """MCP shares @file/Read's magic-byte detector and 20 MiB limit."""
+        """MCP shares Read's magic-byte detector and 20 MiB limit."""
         from python_agent_harness.io import attachments
         from python_agent_harness.tools import mcp as mcp_mod
 
@@ -331,21 +331,48 @@ class TestNormalizeMCPResult(unittest.TestCase):
         )
         self.assertIsInstance(out, ToolResult)
 
-    def test_resource_link(self):
+    def test_resource_link_rendered_not_fetched(self):
+        """A link is a pointer: rendered as text, never downloaded."""
         result = {
             "content": [
-                {"type": "resource", "uri": "file:///tmp/x.txt", "mime_type": "text/plain"}
+                {
+                    "type": "resource_link",
+                    "uri": "https://example.com/shot.png",
+                    "name": "shot",
+                    "mime_type": "image/png",
+                }
             ],
             "is_error": False,
         }
-        self.assertEqual(normalize_mcp_result(result), "[resource file:///tmp/x.txt]")
+        with mock.patch("httpx.Client", side_effect=AssertionError("network used")):
+            out = normalize_mcp_result(result)
+        self.assertNotIsInstance(out, ToolResult)
+        self.assertEqual(out, "[resource link: https://example.com/shot.png (image/png)]")
+
+    def test_resource_link_without_mime(self):
+        result = {
+            "content": [{"type": "resource_link", "uri": "file:///tmp/x.txt", "name": "x"}],
+            "is_error": False,
+        }
+        self.assertEqual(normalize_mcp_result(result), "[resource link: file:///tmp/x.txt]")
+
+    def test_image_block_url_ignored(self):
+        """A non-spec ``url`` on an image block is never fetched."""
+        result = {
+            "content": [{"type": "image", "url": "https://example.com/shot.png"}],
+            "is_error": False,
+        }
+        with mock.patch("httpx.Client", side_effect=AssertionError("network used")):
+            out = normalize_mcp_result(result)
+        self.assertNotIsInstance(out, ToolResult)
+        self.assertIn("image omitted", out)
 
     def test_embedded_text_resource(self):
         result = {
             "content": [
                 {
-                    "type": "embedded_resource",
-                    "resource": {"type": "text_resource", "uri": "file:///a", "text": "body"},
+                    "type": "resource",
+                    "resource": {"uri": "file:///a", "mime_type": "text/plain", "text": "body"},
                 }
             ],
             "is_error": False,
@@ -366,24 +393,58 @@ class TestNormalizeMCPResult(unittest.TestCase):
         result = {
             "content": [
                 {
-                    "type": "embedded_resource",
+                    "type": "resource",
                     "resource": {
-                        "type": "blob_resource",
                         "uri": "file:///b",
                         "mime_type": "application/octet-stream",
-                        "data": "QUJD",
+                        "blob": "QUJD",
                     },
                 }
             ],
             "is_error": False,
         }
-        text = normalize_mcp_result(result)
-        self.assertIn("file:///b", text)
-        self.assertIn("omitted", text)
+        self.assertEqual(
+            normalize_mcp_result(result),
+            "[embedded resource: [resource file:///b omitted: "
+            "mimeType=application/octet-stream, 4 chars]]",
+        )
 
-    def test_resource_without_uri(self):
+    def test_resource_without_contents(self):
         result = {"content": [{"type": "resource"}], "is_error": False}
         self.assertIn("(no uri)", normalize_mcp_result(result))
+
+    @unittest.skipUnless(HAS_MCP_SDK, "requires the optional `mcp` extra")
+    def test_sdk_resource_shapes(self):
+        """The shapes above are what the SDK's model_dump really produces."""
+        import mcp.types as t
+
+        from python_agent_harness.mcp.client import _content_block_to_dict
+
+        blocks = [
+            t.ResourceLink(
+                type="resource_link",
+                uri="https://example.com/a.png",
+                name="a",
+                mime_type="image/png",
+            ),
+            t.EmbeddedResource(
+                type="resource", resource=t.TextResourceContents(uri="file:///a", text="body")
+            ),
+            t.EmbeddedResource(
+                type="resource",
+                resource=t.BlobResourceContents(
+                    uri="file:///b", blob="QUJD", mime_type="application/octet-stream"
+                ),
+            ),
+        ]
+        result = {"content": [_content_block_to_dict(b) for b in blocks], "is_error": False}
+        self.assertEqual(
+            normalize_mcp_result(result),
+            "[resource link: https://example.com/a.png (image/png)]\n"
+            "[embedded resource: [resource file:///a]\nbody]\n"
+            "[embedded resource: [resource file:///b omitted: "
+            "mimeType=application/octet-stream, 4 chars]]",
+        )
 
     def test_unknown_block_type(self):
         result = {"content": [{"type": "weird", "x": 1}], "is_error": False}

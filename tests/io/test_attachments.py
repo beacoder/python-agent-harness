@@ -1,4 +1,4 @@
-"""Tests for multimodal content parts, @file parsing, and image serialization."""
+"""Tests for multimodal content parts, image loading, and serialization."""
 
 import base64
 import os
@@ -12,7 +12,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))  # repo root
 
 import tests  # noqa: F401,E402  (side-effect: hermetic config, see tests/__init__.py)
 from python_agent_harness.core.models import ImagePart, Message, TextPart
-from python_agent_harness.io.attachments import parse_at_references
 from python_agent_harness.session.config import DEFAULT_LLM, load_llm_config
 
 
@@ -193,333 +192,6 @@ class TestImageTokenEstimation(unittest.TestCase):
         self.assertEqual(te.count_image_tokens([msg.to_api()]), 0)
 
 
-class TestParseAtReferences(unittest.TestCase):
-    def setUp(self):
-        self.tmpdir = tempfile.mkdtemp()
-
-    def tearDown(self):
-        import shutil
-
-        shutil.rmtree(self.tmpdir, ignore_errors=True)
-
-    def _make_file(self, name, content, binary=False):
-        path = os.path.join(self.tmpdir, name)
-        mode = "wb" if binary else "w"
-        with open(path, mode, encoding=None if binary else "utf-8") as f:
-            f.write(content)
-        return path
-
-    def test_image_file_creates_image_part(self):
-        self._make_file("test.png", b"\x89PNG\r\n\x1a\n fake png data", binary=True)
-        cleaned, attachments, errors = parse_at_references("explain @test.png", self.tmpdir)
-        self.assertEqual(errors, [])
-        self.assertEqual(len(attachments), 1)
-        self.assertIsInstance(attachments[0].part, ImagePart)
-        self.assertEqual(attachments[0].part.media_type, "image/png")
-        # the resolved absolute path is recorded on the part
-        self.assertEqual(attachments[0].part.path, os.path.join(self.tmpdir, "test.png"))
-        self.assertIn("[image]", cleaned)
-        self.assertNotIn("@test.png", cleaned)
-        self.assertNotIn("test.png", cleaned)
-
-    def test_text_file_creates_text_part(self):
-        self._make_file("README.md", "# Hello World\n")
-        cleaned, attachments, errors = parse_at_references("explain @README.md", self.tmpdir)
-        self.assertEqual(errors, [])
-        self.assertEqual(len(attachments), 1)
-        self.assertIsInstance(attachments[0].part, TextPart)
-        self.assertIn("Hello World", attachments[0].part.text)
-
-    def test_python_file_creates_text_part(self):
-        self._make_file("foo.py", "print('hello')\n")
-        cleaned, attachments, errors = parse_at_references("review @foo.py", self.tmpdir)
-        self.assertEqual(errors, [])
-        self.assertEqual(len(attachments), 1)
-        self.assertIsInstance(attachments[0].part, TextPart)
-
-    def test_multiple_references(self):
-        self._make_file("before.png", b"\x89PNG\r\n\x1a\nimg1", binary=True)
-        self._make_file("after.png", b"\x89PNG\r\n\x1a\nimg2", binary=True)
-        cleaned, attachments, errors = parse_at_references(
-            "compare @before.png and @after.png", self.tmpdir
-        )
-        self.assertEqual(errors, [])
-        self.assertEqual(len(attachments), 2)
-        self.assertIsInstance(attachments[0].part, ImagePart)
-        self.assertIsInstance(attachments[1].part, ImagePart)
-
-    def test_mixed_text_and_image(self):
-        self._make_file("code.py", "x = 1\n")
-        self._make_file("screenshot.png", b"\x89PNG\r\n\x1a\npng", binary=True)
-        cleaned, attachments, errors = parse_at_references(
-            "fix @code.py see @screenshot.png", self.tmpdir
-        )
-        self.assertEqual(errors, [])
-        self.assertEqual(len(attachments), 2)
-        self.assertIsInstance(attachments[0].part, TextPart)
-        self.assertIsInstance(attachments[1].part, ImagePart)
-
-    def test_missing_file_error(self):
-        cleaned, attachments, errors = parse_at_references("explain @nonexistent.png", self.tmpdir)
-        self.assertEqual(len(errors), 1)
-        self.assertIn("not found", errors[0].message)
-        self.assertEqual(attachments, [])
-
-    def test_no_references_returns_unchanged(self):
-        cleaned, attachments, errors = parse_at_references("just a plain message", self.tmpdir)
-        self.assertEqual(attachments, [])
-        self.assertEqual(errors, [])
-        self.assertEqual(cleaned, "just a plain message")
-
-    def test_email_not_treated_as_reference(self):
-        cleaned, attachments, errors = parse_at_references(
-            "contact me at user@host.com", self.tmpdir
-        )
-        self.assertEqual(attachments, [])
-        self.assertEqual(cleaned, "contact me at user@host.com")
-
-    def test_jpg_extension(self):
-        self._make_file("photo.jpg", b"\xff\xd8\xff\xe0 jpg data", binary=True)
-        _, attachments, errors = parse_at_references("@photo.jpg", self.tmpdir)
-        self.assertEqual(errors, [])
-        self.assertEqual(attachments[0].part.media_type, "image/jpeg")
-
-    def test_jpeg_extension(self):
-        self._make_file("photo.jpeg", b"\xff\xd8\xff\xe0 jpeg data", binary=True)
-        _, attachments, _ = parse_at_references("@photo.jpeg", self.tmpdir)
-        self.assertEqual(attachments[0].part.media_type, "image/jpeg")
-
-    def test_gif_extension(self):
-        self._make_file("anim.gif", b"GIF89a", binary=True)
-        _, attachments, _ = parse_at_references("@anim.gif", self.tmpdir)
-        self.assertEqual(attachments[0].part.media_type, "image/gif")
-
-    def test_webp_extension(self):
-        self._make_file("diagram.webp", b"RIFF\x00\x00\x00\x00WEBP", binary=True)
-        _, attachments, _ = parse_at_references("@diagram.webp", self.tmpdir)
-        self.assertEqual(attachments[0].part.media_type, "image/webp")
-
-    def test_fake_image_rejected(self):
-        """A .png whose content is not a PNG is rejected, not sent."""
-        self._make_file("fake.png", b"this is not an image", binary=True)
-        _, attachments, errors = parse_at_references("@fake.png", self.tmpdir)
-        self.assertEqual(attachments, [])
-        self.assertEqual(len(errors), 1)
-        self.assertIn("does not look like", errors[0].message)
-
-    def test_mislabelled_image_uses_detected_type(self):
-        """A JPEG saved as .png is still an image: the bytes decide the type."""
-        self._make_file("shot.png", b"\xff\xd8\xff\xe0" + b"\x00" * 12, binary=True)
-        _, attachments, errors = parse_at_references("@shot.png", self.tmpdir)
-        self.assertEqual(errors, [])
-        self.assertEqual(attachments[0].part.media_type, "image/jpeg")
-
-    def test_unrecognised_extensionless_content_error_has_no_empty_extension(self):
-        from python_agent_harness.io.attachments import load_image
-
-        path = self._make_file("changed", b"no longer an image", binary=True)
-        result = load_image(path, media_type="image/png")  # type sniffed earlier
-        self.assertEqual(result.message, "file does not look like a image/png image")
-
-    def test_session_save_never_writes_a_data_url(self):
-        from python_agent_harness.session.session import Session
-
-        url = "data:image/png;base64," + "A" * 64
-        msg = Message(role="user", content=[TextPart(text="look"), ImagePart(url=url)])
-        dummy = type("Dummy", (), {"_conversation_text": Session._conversation_text})()
-        text = dummy._conversation_text([msg])
-        self.assertIn("[1 image attachment(s) — not available in restored session]", text)
-        self.assertNotIn("base64", text)
-        """An extensionless screenshot is attached as an image, not as
-        text (which would put binary garbage in the prompt)."""
-        import base64
-
-        png = base64.b64decode(
-            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
-        )
-        self._make_file("shot", png, binary=True)
-        _, attachments, errors = parse_at_references("@shot", self.tmpdir)
-        self.assertEqual(errors, [])
-        self.assertEqual(len(attachments), 1)
-        self.assertIsInstance(attachments[0].part, ImagePart)
-
-    def test_extensionless_text_file_attached_as_text(self):
-        self._make_file("notes", b"plain text", binary=True)
-        _, attachments, errors = parse_at_references("@notes", self.tmpdir)
-        self.assertEqual(errors, [])
-        self.assertIsInstance(attachments[0].part, TextPart)
-
-    def test_empty_image_error_names_the_display_path(self):
-        """The error names the path the user typed, not the resolved one."""
-        self._make_file("empty.png", b"", binary=True)
-        _, _, errors = parse_at_references("@empty.png", self.tmpdir)
-        self.assertEqual(errors[0].path, "empty.png")
-        self.assertIn("image file is empty: empty.png", errors[0].message)
-
-    def test_truncated_image_rejected(self):
-        """A .jpg holding only the SOI marker is rejected: a JPEG header is
-        SOI followed by another marker (FF D8 FF)."""
-        self._make_file("trunc.jpg", b"\xff\xd8", binary=True)
-        _, attachments, errors = parse_at_references("@trunc.jpg", self.tmpdir)
-        self.assertEqual(attachments, [])
-        self.assertEqual(len(errors), 1)
-
-    def test_jpeg_header_only_accepted(self):
-        """Only the header is checked, not the trailer (EOI)."""
-        self._make_file("head.jpg", b"\xff\xd8\xff\xe0", binary=True)
-        _, attachments, errors = parse_at_references("@head.jpg", self.tmpdir)
-        self.assertEqual(errors, [])
-        self.assertEqual(len(attachments), 1)
-
-    def test_riff_non_webp_rejected(self):
-        """WebP needs RIFF at 0 AND WEBP at 8: a WAV renamed .webp, or an
-        extensionless WAV, must not become an image."""
-        wav = b"RIFF\x24\x00\x00\x00WAVEfmt " + b"\x00" * 24
-        self._make_file("fake.webp", wav, binary=True)
-        self._make_file("sound", wav, binary=True)
-        _, attachments, errors = parse_at_references("@fake.webp", self.tmpdir)
-        self.assertEqual(attachments, [])
-        self.assertIn("does not look like a image/webp image", errors[0].message)
-        _, attachments, _ = parse_at_references("@sound", self.tmpdir)
-        self.assertFalse(any(isinstance(a.part, ImagePart) for a in attachments))
-
-    def test_real_webp_accepted(self):
-        self._make_file("ok.webp", b"RIFF\x24\x00\x00\x00WEBPVP8 " + b"\x00" * 24, binary=True)
-        _, attachments, errors = parse_at_references("@ok.webp", self.tmpdir)
-        self.assertEqual(errors, [])
-        self.assertEqual(attachments[0].part.media_type, "image/webp")
-
-    def test_sniff_image_type(self):
-        from python_agent_harness.io.attachments import sniff_image_type
-
-        self.assertEqual(sniff_image_type(b"\x89PNG\r\n\x1a\n...."), "image/png")
-        self.assertEqual(sniff_image_type(b"\xff\xd8\xff\xdb"), "image/jpeg")
-        self.assertEqual(sniff_image_type(b"GIF87a"), "image/gif")
-        self.assertEqual(sniff_image_type(b"GIF89a"), "image/gif")
-        self.assertEqual(sniff_image_type(b"RIFF\x00\x00\x00\x00WEBPVP8 "), "image/webp")
-        for data in (
-            b"RIFF\x00\x00\x00\x00WAVEfmt ",
-            b"RIFF\x00\x00\x00\x00AVI ",
-            b"\xff\xd8",
-            b"",
-        ):
-            self.assertIsNone(sniff_image_type(data), data)
-
-    def test_load_image_read_is_bounded(self):
-        """The file may grow after the size check: the read stops at the limit."""
-        from python_agent_harness.io import attachments
-
-        path = self._make_file("grow.png", b"\x89PNG\r\n\x1a\n" + b"\x00" * 100, binary=True)
-        with (
-            mock.patch.object(attachments, "MAX_IMAGE_SIZE", 50),
-            mock.patch.object(attachments.os.path, "getsize", return_value=10),
-        ):
-            result = attachments.load_image(path)
-        self.assertIsInstance(result, attachments.AttachmentError)
-        self.assertIn("too large", result.message)
-
-    def test_load_image_without_bytes_holds_data_url(self):
-        from python_agent_harness.io.attachments import load_image
-
-        raw = b"\x89PNG\r\n\x1a\n" + b"\x00" * 8
-        path = self._make_file("one.png", raw, binary=True)
-        part = load_image(path, keep_bytes=False)
-        self.assertIsNone(part.data)
-        self.assertEqual(part.url, "data:image/png;base64," + base64.b64encode(raw).decode())
-        self.assertEqual(part.path, path)
-
-    def test_trailing_punctuation_stripped(self):
-        """Sentence-final punctuation after @path must not break the ref."""
-        self._make_file("shot.png", b"\x89PNG\r\n\x1a\npng", binary=True)
-        for text in (
-            "see @shot.png.",
-            "see @shot.png,",
-            "see @shot.png!",
-            "see @shot.png;",
-            "(@shot.png)",
-            "see @shot.png:",
-        ):
-            cleaned, attachments, errors = parse_at_references(text, self.tmpdir)
-            self.assertEqual(errors, [], f"unexpected errors for {text!r}")
-            self.assertEqual(len(attachments), 1, f"no attachment for {text!r}")
-            self.assertIsInstance(attachments[0].part, ImagePart)
-            # the image path is replaced with [image]; punctuation stays
-            self.assertIn("[image]", cleaned)
-            self.assertNotIn("shot.png", cleaned)
-            self.assertNotIn("@shot.png", cleaned)
-
-    def test_trailing_punctuation_kept_in_text(self):
-        self._make_file("shot.png", b"\x89PNG\r\n\x1a\npng", binary=True)
-        cleaned, _, _ = parse_at_references("see @shot.png.", self.tmpdir)
-        self.assertEqual(cleaned, "see [image].")
-
-    def test_punctuation_only_token_ignored(self):
-        """A bare @ followed only by punctuation is not a reference."""
-        cleaned, attachments, errors = parse_at_references("ping @.", self.tmpdir)
-        self.assertEqual(attachments, [])
-        self.assertEqual(errors, [])
-        self.assertEqual(cleaned, "ping @.")
-
-    def test_large_image_error(self):
-        from python_agent_harness.io import attachments as att_mod
-
-        old_max = att_mod.MAX_IMAGE_SIZE
-        att_mod.MAX_IMAGE_SIZE = 10
-        try:
-            self._make_file("big.png", b"x" * 100, binary=True)
-            _, _, errors = parse_at_references("@big.png", self.tmpdir)
-            self.assertEqual(len(errors), 1)
-            self.assertIn("too large", errors[0].message)
-        finally:
-            att_mod.MAX_IMAGE_SIZE = old_max
-
-    def test_empty_image_error(self):
-        self._make_file("empty.png", b"", binary=True)
-        _, _, errors = parse_at_references("@empty.png", self.tmpdir)
-        self.assertEqual(len(errors), 1)
-        self.assertIn("empty", errors[0].message)
-
-    def test_at_at_start_of_text(self):
-        self._make_file("test.py", "hello\n")
-        _, attachments, errors = parse_at_references("@test.py", self.tmpdir)
-        self.assertEqual(errors, [])
-        self.assertEqual(len(attachments), 1)
-
-    def test_relative_path_resolution(self):
-        subdir = os.path.join(self.tmpdir, "sub")
-        os.makedirs(subdir)
-        with open(os.path.join(subdir, "nested.py"), "w") as f:
-            f.write("x = 1\n")
-        _, attachments, errors = parse_at_references("@sub/nested.py", self.tmpdir)
-        self.assertEqual(errors, [])
-        self.assertEqual(len(attachments), 1)
-
-    def test_large_text_file_error(self):
-        from python_agent_harness.io import attachments as att_mod
-
-        old_max = att_mod.MAX_TEXT_SIZE
-        att_mod.MAX_TEXT_SIZE = 10
-        try:
-            self._make_file("big.py", "x" * 100)
-            _, _, errors = parse_at_references("@big.py", self.tmpdir)
-            self.assertEqual(len(errors), 1)
-            self.assertIn("too large", errors[0].message)
-        finally:
-            att_mod.MAX_TEXT_SIZE = old_max
-
-    def test_failed_reference_kept_in_text(self):
-        self._make_file("ok.py", "hello\n")
-        cleaned, attachments, errors = parse_at_references(
-            "fix @ok.py and @missing.py", self.tmpdir
-        )
-        self.assertEqual(len(errors), 1)
-        self.assertEqual(len(attachments), 1)
-        # The successful @ is stripped, the failed one stays
-        self.assertIn("ok.py", cleaned)
-        self.assertNotIn("@ok.py", cleaned)
-        self.assertIn("@missing.py", cleaned)
-
-
 class TestClientImageStripping(unittest.TestCase):
     """When the model doesn't support images, the Client should strip
     ImagePart from message content before sending."""
@@ -608,39 +280,8 @@ class TestClientImageStripping(unittest.TestCase):
         self.assertEqual(len(m.content), 3)
 
 
-class TestSessionPersistenceMultimodal(unittest.TestCase):
-    """Session persistence should note image attachments in the saved text."""
-
-    def test_image_noted_in_conversation_text(self):
-        from python_agent_harness.session.session import Session
-
-        class FakeStore:
-            pass
-
-        class FakeClient:
-            base_url = "http://x"
-            api_key = None
-            model = "m"
-            timeout = 1.0
-            log_path = None
-            context_window = 128000
-
-        # We can't easily build a full Session; test _conversation_text
-        # by calling it as an unbound method with a minimal stand-in.
-        messages = [
-            Message(
-                role="user",
-                content=[TextPart(text="what is this"), ImagePart(data=b"x")],
-            ),
-            Message(role="assistant", content="it's a test"),
-        ]
-        # _conversation_text is an instance method but doesn't use self
-        # for the core logic — call it via the class with a dummy self.
-        dummy = type("Dummy", (), {"_conversation_text": Session._conversation_text})()
-        text = dummy._conversation_text(messages)
-        self.assertIn("image attachment", text)
-        self.assertIn("what is this", text)
-        self.assertIn("it's a test", text)
+class TestConversationText(unittest.TestCase):
+    """Injected tool-media messages are not persisted as user turns."""
 
     def test_tool_media_followup_not_persisted_as_user_turn(self):
         """A tool's media follow-up is not a user turn: its tool message
@@ -658,204 +299,114 @@ class TestSessionPersistenceMultimodal(unittest.TestCase):
         self.assertIn("**user**: look", text)
         self.assertNotIn("image attachment", text)
 
-    def test_image_path_noted_in_conversation_text(self):
-        """When the image came from a path, the placeholder records it."""
-        from python_agent_harness.session.session import Session
 
-        messages = [
-            Message(
-                role="user",
-                content=[
-                    TextPart(text="what is this"),
-                    ImagePart(data=b"x", path="/tmp/shot.png"),
-                ],
-            ),
-        ]
-        dummy = type("Dummy", (), {"_conversation_text": Session._conversation_text})()
-        text = dummy._conversation_text(messages)
-        self.assertIn("/tmp/shot.png", text)
-        self.assertIn("image attachment", text)
+class TestLoadImage(unittest.TestCase):
+    """load_image: every rejection path, and the accepted shapes."""
 
-    def test_image_without_path_placeholder_has_no_location(self):
-        """An image with no path (e.g. a URL image) gets a bare placeholder."""
-        from python_agent_harness.session.session import Session
-
-        messages = [
-            Message(
-                role="user",
-                content=[ImagePart(data=b"x")],
-            ),
-        ]
-        dummy = type("Dummy", (), {"_conversation_text": Session._conversation_text})()
-        text = dummy._conversation_text(messages)
-        self.assertIn("image attachment", text)
-        self.assertNotIn(" from ", text)
-
-
-class TestRestoreReattach(unittest.TestCase):
-    """Restoring a saved session re-attaches images whose file still exists."""
-
-    PNG = (
-        b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01"
-        b"\x08\x06\x00\x00\x00\x1f\x15\xc4\x89\x00\x00\x00\rIDATx\xdac\xfc\xcf"
-        b"\xc0P\x0f\x00\x04\x85\x01\x80\x84\xa9\x0c\x00\x00\x00\x00IEND\xaeB`\x82"
-    )
+    PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 8
+    JPEG = b"\xff\xd8\xff\xe0" + b"\x00" * 12
 
     def setUp(self):
-        self.tmpdir = tempfile.mkdtemp()
-        self.img = os.path.join(self.tmpdir, "shot.png")
-        with open(self.img, "wb") as f:
-            f.write(self.PNG)
+        self.tmp = tempfile.TemporaryDirectory()
 
     def tearDown(self):
-        import shutil
+        self.tmp.cleanup()
 
-        shutil.rmtree(self.tmpdir, ignore_errors=True)
+    def _file(self, name: str, data: bytes) -> str:
+        p = os.path.join(self.tmp.name, name)
+        with open(p, "wb") as f:
+            f.write(data)
+        return p
 
-    def _saved_body(self):
-        from python_agent_harness.session.session import Session
+    def _load(self, *args, **kwargs):
+        from python_agent_harness.io.attachments import load_image
 
-        messages = [
-            Message(
-                role="user",
-                content=[
-                    ImagePart(data=self.PNG, media_type="image/png", path=self.img),
-                    TextPart(text="what is this"),
-                ],
-            ),
-            Message(role="assistant", content="it is a test"),
-        ]
-        dummy = type("Dummy", (), {"_conversation_text": Session._conversation_text})()
-        return dummy._conversation_text(messages)
+        return load_image(*args, **kwargs)
 
-    def test_reattach_when_file_exists(self):
-        from python_agent_harness.io.persistence import parse_saved_body
+    def _error(self, result) -> str:
+        from python_agent_harness.io.attachments import AttachmentError
 
-        restored = parse_saved_body(self._saved_body())
-        self.assertEqual(len(restored), 2)
-        user = restored[0]
-        self.assertIsInstance(user.content, list)
-        images = [p for p in user.content if isinstance(p, ImagePart)]
-        texts = [p for p in user.content if isinstance(p, TextPart)]
-        self.assertEqual(len(images), 1)
-        self.assertEqual(images[0].data, self.PNG)
-        self.assertEqual(images[0].media_type, "image/png")
-        self.assertEqual(images[0].path, self.img)
-        self.assertEqual([t.text for t in texts], ["what is this"])
+        self.assertIsInstance(result, AttachmentError)
+        return result.message
 
-    def test_no_reattach_when_file_gone(self):
-        from python_agent_harness.io.persistence import parse_saved_body
+    def test_valid_png_held_as_data_url(self):
+        p = self._file("a.png", self.PNG)
+        part = self._load(p)
+        self.assertIsInstance(part, ImagePart)
+        self.assertIsNone(part.data)
+        self.assertEqual(part.media_type, "image/png")
+        self.assertEqual(part.path, p)
+        self.assertEqual(
+            part.url, "data:image/png;base64," + base64.b64encode(self.PNG).decode("ascii")
+        )
 
-        body = self._saved_body()
-        os.unlink(self.img)
-        restored = parse_saved_body(body)
-        user = restored[0]
-        self.assertIsInstance(user.content, str)
-        self.assertIn("not available in restored session", user.content)
-        self.assertIn("what is this", user.content)
+    def test_unsupported_extension(self):
+        p = self._file("a.bmp", self.PNG)
+        self.assertIn("not a supported image type", self._error(self._load(p)))
 
-    def test_no_reattach_when_file_is_not_an_image(self):
-        from python_agent_harness.io.persistence import parse_saved_body
+    def test_sniffed_type_for_extensionless_file(self):
+        p = self._file("shot", self.PNG)
+        part = self._load(p, media_type="image/png")
+        self.assertIsInstance(part, ImagePart)
+        self.assertEqual(part.media_type, "image/png")
 
-        with open(self.img, "w", encoding="utf-8") as f:
-            f.write("not really a png")
-        restored = parse_saved_body(self._saved_body())
-        user = restored[0]
-        self.assertIsInstance(user.content, str)
-        self.assertIn("not available in restored session", user.content)
+    def test_missing_file_names_display_path(self):
+        missing = os.path.join(self.tmp.name, "gone.png")
+        msg = self._error(self._load(missing, "gone.png"))
+        self.assertIn("cannot read gone.png", msg)
 
-    def test_url_image_roundtrip(self):
-        from python_agent_harness.io.persistence import parse_saved_body
-        from python_agent_harness.session.session import Session
+    def test_oversized_file_rejected_before_reading(self):
+        from python_agent_harness.io import attachments
 
-        url = "https://example.com/image.jpg"
-        messages = [
-            Message(
-                role="user",
-                content=[
-                    ImagePart.from_url(url),
-                    TextPart(text="hi"),
-                ],
-            ),
-        ]
-        dummy = type("Dummy", (), {"_conversation_text": Session._conversation_text})()
-        restored = parse_saved_body(dummy._conversation_text(messages))
-        user = restored[0]
-        self.assertIsInstance(user.content, list)
-        images = [p for p in user.content if isinstance(p, ImagePart)]
-        self.assertEqual(len(images), 1)
-        self.assertEqual(images[0].url, url)
+        p = self._file("big.png", self.PNG)
+        with (
+            mock.patch.object(attachments, "MAX_IMAGE_SIZE", 8),
+            mock.patch("builtins.open", side_effect=AssertionError("file was read")),
+        ):
+            msg = self._error(self._load(p))
+        self.assertIn("image too large", msg)
 
-    def test_reattach_path_with_comma(self):
-        from python_agent_harness.io.persistence import parse_saved_body
-        from python_agent_harness.session.session import Session
+    def test_empty_file(self):
+        p = self._file("empty.png", b"")
+        self.assertIn("image file is empty", self._error(self._load(p)))
 
-        img = os.path.join(self.tmpdir, "my, shot.png")
-        with open(img, "wb") as f:
-            f.write(self.PNG)
-        messages = [
-            Message(
-                role="user",
-                content=[
-                    ImagePart(data=self.PNG, media_type="image/png", path=img),
-                    TextPart(text="hi"),
-                ],
-            ),
-        ]
-        dummy = type("Dummy", (), {"_conversation_text": Session._conversation_text})()
-        restored = parse_saved_body(dummy._conversation_text(messages))
-        user = restored[0]
-        self.assertIsInstance(user.content, list)
-        images = [p for p in user.content if isinstance(p, ImagePart)]
-        self.assertEqual(len(images), 1)
-        self.assertEqual(images[0].path, img)
+    def test_unreadable_file(self):
+        p = self._file("locked.png", self.PNG)
+        with mock.patch("builtins.open", side_effect=PermissionError("denied")):
+            msg = self._error(self._load(p))
+        self.assertIn("cannot read", msg)
+        self.assertIn("denied", msg)
 
-    def test_reattach_url_image(self):
-        from python_agent_harness.io.attachments import reattach_images
+    def test_file_grown_after_size_check(self):
+        """The read is capped, so a file that grew past the limit is still refused."""
+        from python_agent_harness.io import attachments
 
-        url = "https://example.com/image.jpg"
-        text = f"[1 image attachment(s) from {url} — not available in restored session]"
-        new_text, parts = reattach_images(text)
-        self.assertEqual(len(parts), 1)
-        self.assertEqual(parts[0].url, url)
-        self.assertIsNone(parts[0].data)
-        self.assertIn("re-attached on restore", new_text)
-        self.assertIn(url, new_text)
+        p = self._file("growing.png", self.PNG)
+        with (
+            mock.patch.object(attachments, "MAX_IMAGE_SIZE", 8),
+            mock.patch("os.path.getsize", return_value=4),
+        ):
+            msg = self._error(self._load(p))
+        self.assertIn("image too large", msg)
 
-    def test_reattach_mixed_path_and_url(self):
-        from python_agent_harness.io.attachments import reattach_images
+    def test_mislabelled_image_uses_sniffed_type(self):
+        p = self._file("photo.png", self.JPEG)
+        part = self._load(p)
+        self.assertIsInstance(part, ImagePart)
+        self.assertEqual(part.media_type, "image/jpeg")
+        self.assertTrue(part.url.startswith("data:image/jpeg;base64,"))
 
-        url = "https://example.com/image.jpg"
-        text = f"[2 image attachment(s) from {self.img}, {url} — not available in restored session]"
-        new_text, parts = reattach_images(text)
-        self.assertEqual(len(parts), 2)
-        self.assertEqual(parts[0].path, self.img)
-        self.assertEqual(parts[1].url, url)
+    def test_non_image_content_rejected(self):
+        p = self._file("notes.png", b"just some text, not an image")
+        msg = self._error(self._load(p))
+        self.assertIn("does not look like a image/png image", msg)
+        self.assertIn("does not match the .png extension", msg)
 
-    def test_reattach_url_only_file_gone(self):
-        from python_agent_harness.io.attachments import reattach_images
-
-        url = "https://example.com/image.jpg"
-        text = f"[2 image attachment(s) from {self.img}, {url} — not available in restored session]"
-        os.unlink(self.img)
-        new_text, parts = reattach_images(text)
-        self.assertEqual(len(parts), 1)
-        self.assertEqual(parts[0].url, url)
-
-    def test_reattach_images_no_placeholder(self):
-        from python_agent_harness.io.attachments import reattach_images
-
-        text, parts = reattach_images("just some text")
-        self.assertEqual(text, "just some text")
-        self.assertEqual(parts, [])
-
-    def test_reattach_images_placeholder_only(self):
-        from python_agent_harness.io.attachments import reattach_images
-
-        text = f"[1 image attachment(s) from {self.img} — not available in restored session]"
-        new_text, parts = reattach_images(text)
-        self.assertEqual(len(parts), 1)
-        self.assertIn("re-attached on restore", new_text)
+    def test_non_image_content_without_extension(self):
+        p = self._file("notes", b"just some text, not an image")
+        msg = self._error(self._load(p, media_type="image/png"))
+        self.assertIn("does not look like a image/png image", msg)
+        self.assertNotIn("extension", msg)
 
 
 if __name__ == "__main__":

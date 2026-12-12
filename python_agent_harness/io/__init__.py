@@ -1,1 +1,1 @@
-"""Persistence, attachments, and text utilities."""
+"""Persistence, image loading, and text utilities."""

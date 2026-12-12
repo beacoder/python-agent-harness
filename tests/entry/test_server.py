@@ -125,10 +125,9 @@ class FakeController:
         self.script = RunScript()
         self.gate: threading.Event | None = None
         # real Controller.submit() swaps in a fresh zeroed usage_totals
-        # dict per run (the run mutates it in place); these knobs let
-        # tests exercise that lifecycle and the nothing-to-send path.
+        # dict per run (the run mutates it in place); this knob lets
+        # tests exercise that lifecycle.
         self.reset_usage_on_submit = False
-        self.submit_returns_none = False
 
     def attach_view(self, view) -> None:
         self.view = view
@@ -155,8 +154,6 @@ class FakeController:
         # Record the budget kwargs: a double that swallows **kwargs
         # would hide an unplumbed argument entirely.
         self.submit_kwargs.append(dict(kwargs))
-        if self.submit_returns_none:
-            return None
         if self.reset_usage_on_submit:
             # real Controller.submit(): a fresh dict per run, zeroed
             self.session.usage_totals = {
@@ -320,15 +317,6 @@ class TestSubmit(ServerTestBase):
         lines = self._submit_and_wait(server)
         self.assertEqual(lines[-1]["usage"], {"input": 5, "output": 7, "rounds": 2})
 
-    def test_nothing_to_send_reports_zero_usage(self):
-        """A run that never started must not leak previous totals."""
-        server = self._server()
-        self.controller.submit_returns_none = True
-        lines = self._submit_and_wait(server, prompt="@missing.txt")
-        self.assertEqual(lines[-1]["errors"], [{"code": "nothing", "message": "nothing to send"}])
-        self.assertEqual(lines[-1]["error_messages"], ["nothing to send"])
-        self.assertEqual(lines[-1]["usage"], {"input": 0, "output": 0, "rounds": 0})
-
     def test_submit_requires_run_id(self):
         server = self._server()
         server.op_submit({"op": "submit", "prompt": "hi"})
@@ -383,22 +371,6 @@ class TestSubmit(ServerTestBase):
         self.assertIn(
             "agent error: boom", [line["message"] for line in lines if line["type"] == "log"]
         )
-
-    def test_submit_returning_none_writes_single_result(self):
-        server = self._server()
-
-        def none_submit(prompt, **kwargs):
-            self.controller.submits.append(prompt)
-            return None
-
-        self.controller.submit = none_submit  # type: ignore[method-assign]
-        server.op_submit({"op": "submit", "prompt": "@missing.txt", "run_id": "r1"})
-        self._wait_idle(server)
-        lines = _lines(server.out)  # type: ignore[arg-type]
-        self.assertEqual([line["type"] for line in lines], ["result"])
-        self.assertEqual(lines[0]["errors"], [{"code": "nothing", "message": "nothing to send"}])
-        self.assertEqual(lines[0]["run_id"], "r1")
-        self.assertEqual(lines[0]["seq"], 1)
 
     def test_error_notify_lands_in_result_errors(self):
         server = self._server()

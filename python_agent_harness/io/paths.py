@@ -1,4 +1,4 @@
-"""Path normalization shared by the tools and @file attachments."""
+"""Path normalization shared by the tools and entry points."""
 
 from __future__ import annotations
 

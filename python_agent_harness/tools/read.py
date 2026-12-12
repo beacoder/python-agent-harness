@@ -44,7 +44,8 @@ class Read(Tool):
 - For large files, use `start_line` and `end_line` to read specific sections.
 - Always read a file before editing it; `Edit` requires prior reading.
 - Multiple files can be read in parallel using separate `Read` calls.
-- Image files (png/jpg/gif/webp) are returned as images, not text; line ranges do not apply.
+- Line ranges do not apply to images.
+- Local files only: web URLs are refused.
 """
     description = (
         "Read file contents between specified line numbers `start_line` and "
@@ -94,6 +95,12 @@ class Read(Tool):
 
     def run(self, args: dict, ctx: ToolContext) -> str:
         path = args["file_path"]
+        if path.lower().startswith(("http://", "https://")):
+            # no network access from a read-only tool (plan mode allows it)
+            return (
+                f"Error: cannot read {path}: Read takes local files only; "
+                "download the file first (e.g. with Bash), then Read the local copy"
+            )
         full = resolve_path(path, ctx.cwd)
         if os.path.isdir(full):
             return f"Error: cannot read {path}: is a directory"
@@ -110,8 +117,7 @@ class Read(Tool):
         if media_type is not None:
             if start is not None or end is not None:
                 return f"Error: {path} is an image; line ranges do not apply"
-            # the media is never re-read as bytes: hold one data-URL copy
-            part = load_image(full, path, media_type, keep_bytes=False)
+            part = load_image(full, path, media_type)
             if isinstance(part, AttachmentError):
                 return f"Error: {part.message}"
             kb = f"{size / 1024:.0f} KB" if size >= 1024 else f"{size} bytes"

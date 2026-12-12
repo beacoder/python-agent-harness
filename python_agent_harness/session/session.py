@@ -15,12 +15,11 @@ import time
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
-from ..core.models import AgentMode, ImagePart
+from ..core.models import AgentMode
 from ..core.planmode import PlanMode
 from ..core.subagent import run_subagent
 from ..core.token_estimator import TokenCalibrator
 from ..core.tool_runner import is_injected_media_message
-from ..io.attachments import image_placeholder
 from ..io.diffrender import sanitize_for_display
 from ..io.persistence import SessionPersistence, escape_role_headers
 from ..llm.client import Client, LLMClient, model_family
@@ -923,22 +922,6 @@ class Session:
             # escaped: a body line that looks like a `**role**: ` block
             # header would otherwise split the message on restore
             body = escape_role_headers(m.text())
-            # The image data itself cannot be persisted in the markdown
-            # format, so a placeholder notes what was attached and records
-            # the original source (file path or web URL) so a restored
-            # session can re-attach it.
-            if isinstance(m.content, list):
-                image_count = sum(1 for p in m.content if isinstance(p, ImagePart))
-                if image_count:
-                    sources = [
-                        loc
-                        for p in m.content
-                        if isinstance(p, ImagePart)
-                        for loc in (p.path or p.url,)
-                        # a data URL is the image itself, not a source to record
-                        if loc and not loc.startswith("data:")
-                    ]
-                    body = f"{image_placeholder(image_count, sources)}\n{body}"
             if m.role == "assistant" and m.tool_calls:
                 calls = ", ".join(tc.name for tc in m.tool_calls)
                 body = (body + f"\n[tool calls: {calls}]").strip()

@@ -1253,11 +1253,8 @@ class TestTuiCommandsExtra(unittest.TestCase):
         self.assertIn("/sessions", out)
         self.assertIn("Ctrl-D or /exit quits.", out)
 
-    def test_kickoff_attachments_and_reference_errors(self):
-        """@file references in the kickoff become message parts; failed
-        references are reported but the run still proceeds."""
-        from python_agent_harness.core.models import TextPart
-
+    def test_kickoff_is_sent_as_plain_text(self):
+        """The command kickoff is sent verbatim as a plain-text message."""
         tui, buf = make_tui()
         tui.conversation_history = []
         tui.session.last_messages = []
@@ -1266,46 +1263,10 @@ class TestTuiCommandsExtra(unittest.TestCase):
         def fake_start(text, system=None, restore=None):
             captured["text"] = text
 
-        attached = TextPart(text="[attached file contents]")
-        bad = mock.Mock()
-        bad.path = "missing.png"
-        bad.message = "no such file"
-        with (
-            mock.patch(
-                "python_agent_harness.tui.commands.parse_at_references",
-                return_value=("do the task", [mock.Mock(part=attached)], [bad]),
-            ),
-            mock.patch.object(tui, "_start_agent", side_effect=fake_start),
-        ):
+        with mock.patch.object(tui, "_start_agent", side_effect=fake_start):
             tui._run_slash_command("init", "")
-        self.assertIn("@missing.png: no such file", buf.getvalue())
-        content = captured["text"].content
-        self.assertIsInstance(content, list)
-        self.assertEqual(content[0].text, "do the task")
-        self.assertIs(content[-1], attached)
-
-    def test_conversation_text_image_placeholder(self):
-        """Messages with image parts get a placeholder line recording the
-        image count and sources (so a saved session shows what was
-        attached)."""
-        from python_agent_harness.core.models import ImagePart, TextPart
-
-        tui, _ = make_tui()
-        msgs = [
-            Message(
-                role="user",
-                content=[
-                    TextPart(text="look at this"),
-                    ImagePart(data=b"x", path="/tmp/shot.png"),
-                    ImagePart(url="https://example.com/i.png"),
-                ],
-            ),
-        ]
-        text = tui.session._conversation_text(msgs)
-        self.assertIn("2 image", text)
-        self.assertIn("/tmp/shot.png", text)
-        self.assertIn("https://example.com/i.png", text)
-        self.assertIn("look at this", text)
+        self.assertIsInstance(captured["text"].content, str)
+        self.assertIn("init", buf.getvalue())
 
     def test_run_with_status_dumb_terminal_loop(self):
         """In a dumb terminal the status bar is printed per poll instead

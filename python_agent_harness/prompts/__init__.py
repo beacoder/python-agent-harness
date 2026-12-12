@@ -17,7 +17,6 @@ from .core import (  # noqa: F401
     _agent_name_from_file,
     _find_up,
     _git_toplevel,
-    _image_placeholder_text,
     _is_mode_reminder_text,
     _is_plan_exit_notice,
     _message_role,

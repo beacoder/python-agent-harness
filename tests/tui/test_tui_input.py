@@ -85,7 +85,7 @@ class TestTuiInput(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             os.makedirs(os.path.join(d, "docs"))
             c = SlashCompleter(get_project_dir=lambda: d)
-            for text in ("explain this\ndoc", "explain this\n@doc", "/review x\ndoc"):
+            for text in ("explain this\ndoc", "explain this\n./doc", "/review x\ndoc"):
                 names = [
                     x.text
                     for x in c.get_completions(Document(text=text, cursor_position=len(text)), None)
@@ -178,7 +178,7 @@ class TestTuiInput(unittest.TestCase):
             os.makedirs(os.path.join(d, "docs", "sub"))
             open(os.path.join(d, "docs", "a.md"), "w").close()
             c = SlashCompleter(get_project_dir=lambda: d)
-            for text in ("docs/", "./docs/", "@docs/", "/review docs/"):
+            for text in ("docs/", "./docs/", "/review docs/"):
                 completions = list(
                     c.get_completions(Document(text=text, cursor_position=len(text)), None)
                 )
@@ -246,38 +246,22 @@ class TestTuiInput(unittest.TestCase):
         )
         self.assertEqual(completions, [])
 
-    def test_completer_at_references(self):
-        """@path tokens complete as paths relative to the project dir."""
+    def test_completer_at_is_ordinary_character(self):
+        """@ no longer has special meaning: it completes as a plain path
+        token (matching files that literally start with @), not as a
+        file reference."""
         from prompt_toolkit.document import Document
 
         from python_agent_harness.tui import SlashCompleter
 
         with tempfile.TemporaryDirectory() as d:
             open(os.path.join(d, "screenshot.png"), "w").close()
-            open(os.path.join(d, "README.md"), "w").close()
-            os.mkdir(os.path.join(d, "sub"))
             c = SlashCompleter(get_project_dir=lambda: d)
-            # @scr completes to screenshot.png
+            # @scr matches no file (there is no file starting with @)
             completions = list(c.get_completions(Document(text="@scr", cursor_position=4), None))
-            names = [x.text for x in completions]
-            self.assertIn("eenshot.png", names)
-            # bare @ lists all files in the project dir
-            completions = list(c.get_completions(Document(text="@", cursor_position=1), None))
-            names = [x.text for x in completions]
-            self.assertIn("screenshot.png", names)
-            self.assertIn("README.md", names)
-            self.assertIn("sub/", names)
-            # mid-sentence @ completes
-            completions = list(
-                c.get_completions(Document(text="see @READ", cursor_position=9), None)
-            )
-            names = [x.text for x in completions]
-            self.assertIn("ME.md", names)
-            # @ inside a slash command also completes (regression: the
-            # @ was not stripped, so no file matched)
-            completions = list(
-                c.get_completions(Document(text="/review @scr", cursor_position=12), None)
-            )
+            self.assertEqual(completions, [])
+            # a plain token still completes as a path
+            completions = list(c.get_completions(Document(text="scr", cursor_position=3), None))
             names = [x.text for x in completions]
             self.assertIn("eenshot.png", names)
 

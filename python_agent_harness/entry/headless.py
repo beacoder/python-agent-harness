@@ -39,12 +39,14 @@ ERROR_CODES = {
     "budget",
     "timeout",
     "restore",
-    "nothing",
     "no_answer",
     "protocol",
     "cancelled",
     "unknown",
 }
+
+# Same wording as serve's rejection of an empty submit.
+EMPTY_PROMPT_ERROR = "submit requires a non-empty prompt"
 
 
 def _as_error(value: Any) -> dict[str, Any]:
@@ -85,8 +87,6 @@ def _as_error(value: Any) -> dict[str, Any]:
             code = "budget"
         elif "wall-clock" in lower:
             code = "timeout"
-        elif message.strip() == "nothing to send":
-            code = "nothing"
         elif message.strip() == "restore failed":
             code = "restore"
         elif "no answer" in lower:
@@ -326,14 +326,17 @@ def run_headless(
     explicit choice wins over the restored session's model.
     MAX_ROUNDS/TIMEOUT opt the unattended run into round/wall-clock
     budgets (default off).  SIGINT/SIGTERM cancel the run gracefully
-    (the partial answer is still written before exit).  Returns
-    1 when the prompt was only failed ``@file`` references (nothing
-    to send), the run raised an agent error, the restore failed, or
-    the run was cancelled by a signal.
+    (the partial answer is still written before exit).  Returns 1 when
+    the prompt is empty, the run raised an agent error, the restore
+    failed, or the run was cancelled by a signal.
     """
     controller = Controller(session)
     view = HeadlessView(out=out, err=err)
     controller.attach_view(view)
+    if not prompt.strip():
+        view.err.write(f"{EMPTY_PROMPT_ERROR}\n")
+        view.err.flush()
+        return 1
     if restore is not None and not restore_session(controller, restore, view.err):
         return 1
     if model is not None:
@@ -344,10 +347,6 @@ def run_headless(
             max_rounds=max_rounds,
             timeout=timeout,
         )
-        if handle is None:
-            view.err.write("nothing to send\n")
-            view.err.flush()
-            return 1
         for warning in handle.warnings:
             view.err.write(f"warning: {warning}\n")
         view.err.flush()
@@ -382,7 +381,7 @@ class JsonlView(HeadlessView):
     any JSON-serializable value or None), ``log``, and a final
     ``result`` (with the filtered answer and structured ``errors``).
     The stream ends after ``result`` — which is also the only line when
-    the run fails before start (restore failure, nothing to send).
+    the run fails before start (an empty prompt or a restore failure).
 
     Every line carries ``protocol`` (the wire schema version —
     ``PROTOCOL_VERSION``; a driver rejects an unknown version before
@@ -610,6 +609,9 @@ def run_headless_jsonl(
             cancelled=cancelled,
         )
 
+    if not prompt.strip():
+        emit_final("", errors=[{"code": "protocol", "message": EMPTY_PROMPT_ERROR}])
+        return 1
     if restore is not None and not restore_session(controller, restore, view.err):
         emit_final("", errors=["restore failed"])
         return 1
@@ -621,9 +623,6 @@ def run_headless_jsonl(
             max_rounds=max_rounds,
             timeout=timeout,
         )
-        if handle is None:
-            emit_final("", errors=["nothing to send"])
-            return 1
         view.emit_start(prompt, list(handle.warnings))
         handle.worker.join()
     answer = final_answer_text(session)

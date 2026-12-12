@@ -382,8 +382,7 @@ def parse_saved_body(body: str) -> list:
     messages.  Sessions saved before escaping existed can still
     split — that ambiguity is in the file, not in this parser.
     """
-    from ..core.models import Message, TextPart
-    from .attachments import reattach_images
+    from ..core.models import Message
 
     messages: list = []
     current_role: str | None = None
@@ -393,20 +392,7 @@ def parse_saved_body(body: str) -> list:
         content = "\n".join(lines).strip()
         if not content:
             return
-        # A leading image-attachment placeholder (written on save)
-        # is re-attached when the file still exists, so the restored
-        # message is multimodal again; otherwise it stays as text.
-        new_content, parts = reattach_images(content)
-        if parts:
-            remainder = new_content.split("\n", 1)
-            rest_text = remainder[1].strip() if len(remainder) > 1 else ""
-            content_parts: list = []
-            if rest_text:
-                content_parts.append(TextPart(text=rest_text))
-            content_parts.extend(parts)
-            messages.append(Message(role=role, content=content_parts))
-        else:
-            messages.append(Message(role=role, content=content))
+        messages.append(Message(role=role, content=content))
 
     for line in body.splitlines():
         header = split_role_header(line)

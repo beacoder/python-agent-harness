@@ -39,7 +39,7 @@ Edit the config file and set your `base_url`, `api_key`, and `model` — `~/.con
 
 - **FSM-driven execution** — explicit `WAIT` / `TOOL` / `TRET` / `SUPERVISE` / `DONE` / `ERRS` / `ABRT` states. Completion supervision nudges the model when it stops early; failed tool calls are sanitized. Transient API failures (`429` / `5xx`) retry with exponential backoff. Auth-expired codes (configurable via `AUTH_REFRESH_STATUS_CODES` in `config.py`; defaults to `[401, 502]`) trigger automatic API key re-read from config/env.
 - **Context management** — CJK-aware token estimation, per-model context windows, automatic compaction at 80% usage.
-- **Image & text attachments** — attach with `@path` (e.g. `@screenshot.png`, `@README.md`): images (PNG/JPEG/GIF/WebP, up to 20 MB) become multimodal `image_url` parts; text files are inlined. Web URLs supported for images.
+- **Image input** — the `Read` tool returns local image files (PNG/JPEG/GIF/WebP, up to 20 MB) as multimodal `image_url` parts, so the model can see screenshots and rendered output; MCP tools can return images too.
 - **Coding tools** — `Agent`, `TodoWrite`, `Glob`, `Grep`, `Read`, `Edit` (incl. unified diffs), `Write`, `Bash`, `Skill`, `Question`, `PlanExit`. Read-only tool rounds (`Read`, `Glob`, `Grep`, `Skill`) dispatch concurrently; async tools (`Bash`, `Agent`) can also run concurrently. Results always delivered in emitted order.
 - **Plan / Build modes** — plan mode is read-only except for the per-session plan file.
 - **Persistent sessions** — auto-saved after every response to `~/.local/share/python-agent-harness/sessions/`, with LLM-generated titles and `/restore --latest` / `/sessions`.
@@ -158,7 +158,7 @@ All LLM settings live in `~/.config/python-agent-harness/config.json` (`C:\Users
 
 ### Options
 
-- **`llm`** — main LLM config. Optional keys: `temperature`, `max_tokens`, `timeout`, `reasoning_effort`, `stream`, `supports_image_input`, `reasoning_replay`. `run --no-stream` overrides `stream`. `supports_image_input` (default `false`) controls whether `@path` images are sent or stripped. `reasoning_replay` (default `false`) sends the model's earlier reasoning back with each request: better performance, at the cost of more input tokens.
+- **`llm`** — main LLM config. Optional keys: `temperature`, `max_tokens`, `timeout`, `reasoning_effort`, `stream`, `supports_image_input`, `reasoning_replay`. `run --no-stream` overrides `stream`. `supports_image_input` (default `false`) controls whether images (from `Read`/MCP) are sent or stripped. `reasoning_replay` (default `false`) sends the model's earlier reasoning back with each request: better performance, at the cost of more input tokens.
 - **`models`** — named LLM profiles for `/model` switching. Partial settings; unset keys inherit from `llm`. `default` restores the main config.
 - **`context_windows`** — per-model context-window overrides (tokens). Keys are model names or substrings; first match wins. Overrides `CONTEXT_WINDOWS` in `config.py`.
 - **`supervision.max_nudges`** — completion-supervision budget: how many times the harness nudges the model back to work when it stops with a terminal answer. The budget is **per tool round** (it resets on every tool round), so the effective cap is `max_nudges × tool rounds`. Default `1`, which suits a model that rarely stops early; raise it for a weaker model that keeps stopping before the work is done, or set `0` to disable supervision. Each nudge costs one extra LLM round (a full history re-send), so a high value is expensive.
@@ -214,7 +214,7 @@ Most of [opencode](https://github.com/anomalyco/opencode)'s prompts and core beh
 Native Windows 10/11 is supported through **Git Bash**, so **[Git for Windows](https://git-scm.com/download/win) is required**: it provides the only shell the harness runs commands in.
 
 - **Shell** — the `Bash` tool and hooks run commands in **Git Bash** only. PowerShell and cmd.exe are not supported.
-- **Paths** — `/` and `\` are both accepted by the tools, `@file` attachments, and tab completion. MSYS-style drive paths (as printed by Git Bash) are translated: `/d/workspace` → `D:/workspace`.
+- **Paths** — `/` and `\` are both accepted by the tools and tab completion. MSYS-style drive paths (as printed by Git Bash) are translated: `/d/workspace` → `D:/workspace`.
 - **Config & sessions** — `C:\Users\<you>\AppData\Roaming\python-agent-harness\config.json` (`%APPDATA%`) and `C:\Users\<you>\AppData\Local\python-agent-harness\sessions\` (`%LOCALAPPDATA%`). `XDG_CONFIG_HOME` / `XDG_DATA_HOME` still take precedence. LLM request logs (off unless `LLM_LOG_ENABLED=1`) go to `%TEMP%` unless `LLM_LOG_DIR` is set.
 - **Tools** — Windows lacks GNU `patch` / `tree` / `grep` and POSIX `find`, so `Edit`, `Glob`, `Grep`, and `Bash` use native implementations: git-delegated where possible, pure Python otherwise.
 

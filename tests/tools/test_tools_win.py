@@ -332,13 +332,6 @@ class TestMsysPaths(unittest.TestCase):
             # posixpath cannot see the drive; ntpath.join would drop /proj
             self.assertTrue(base.resolve_path("/c/src/a.py", "/proj").endswith("C:/src/a.py"))
 
-    def test_attachment_resolution_uses_it(self):
-        from python_agent_harness.io import attachments, paths
-
-        with mock.patch.object(paths, "_IS_WIN", True):
-            resolved = attachments._resolve_path("/c/img.png", "/proj")
-        self.assertTrue(resolved.endswith("C:/img.png"), resolved)
-
     def test_diff_target_uses_it(self):
         from python_agent_harness.io import paths
         from python_agent_harness.tools import diffapply

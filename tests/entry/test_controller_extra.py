@@ -1,12 +1,9 @@
-"""Extra Controller tests: submit with only failed @file references,
-the attachment path of _build_user_message, and the staleness/restore
-guards of _run_worker."""
+"""Extra Controller tests: the _build_user_message path and the
+staleness/restore guards of _run_worker."""
 
 from __future__ import annotations
 
-import os
 import sys
-import tempfile
 import threading
 import unittest
 from pathlib import Path
@@ -15,7 +12,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))  # repo root
 
 import tests  # noqa: F401,E402  (side-effect: hermetic config, see tests/__init__.py)
-from python_agent_harness.core.models import Message, TextPart
+from python_agent_harness.core.models import Message
 from python_agent_harness.entry.controller import Controller
 
 
@@ -45,73 +42,19 @@ class FakeSession:
         pass
 
 
-class TestSubmitWithoutContent(unittest.TestCase):
-    def test_only_failed_references_returns_none(self):
-        """The guard fires when parsing left nothing to send: no
-        attachments, empty cleaned text, errors present (the parser's
-        contract that drives this branch)."""
-        from python_agent_harness.io.attachments import AttachmentError
-
-        ctrl = Controller(FakeSession())
-        err = AttachmentError("missing.txt", "file not found: missing.txt")
-        with mock.patch(
-            "python_agent_harness.entry.message_builder.parse_at_references",
-            return_value=("", [], [err]),
-        ):
-            handle = ctrl.submit("@missing.txt")
-        self.assertIsNone(handle)
-
-    def test_failed_reference_keeps_token_in_text(self):
-        """A failed @file reference is kept verbatim in the message (so
-        the user sees what failed) and the error rides on the handle."""
-        ctrl = Controller(FakeSession())
-        msg, display, errors, _ = ctrl._build_user_message("@missing.txt")
-        self.assertIn("@missing.txt", display)
-        self.assertEqual(len(errors), 1)
-        self.assertIn("missing.txt", errors[0].path)
-
-
 class TestBuildUserMessage(unittest.TestCase):
-    def test_attachment_only_produces_multimodal_message(self):
+    def test_plain_text_roundtrip(self):
         ctrl = Controller(FakeSession())
-        with tempfile.TemporaryDirectory() as d:
-            ctrl.project_dir = d
-            with open(os.path.join(d, "notes.txt"), "w") as f:
-                f.write("content\n")
-            msg, display, errors, warnings = ctrl._build_user_message("@notes.txt")
-        self.assertEqual(errors, [])
-        self.assertIsInstance(msg.content, list)
-        self.assertIsInstance(msg.content[0], TextPart)
-        # text attachments keep the path as display text (context for
-        # the inlined content); images would show a placeholder instead
-        self.assertEqual(display, "notes.txt")
-
-    def test_text_plus_attachment_keeps_text_and_parts(self):
-        ctrl = Controller(FakeSession())
-        with tempfile.TemporaryDirectory() as d:
-            ctrl.project_dir = d
-            with open(os.path.join(d, "data.csv"), "w") as f:
-                f.write("a,b\n")
-            msg, display, _, _ = ctrl._build_user_message("look at @data.csv please")
-        self.assertIsInstance(msg.content, list)
-        assert isinstance(msg.content, list)
-        self.assertIn("look at", msg.content[0].text)
-        self.assertTrue(display.startswith("look at"))
+        msg, display = ctrl._build_user_message("just text")
+        self.assertEqual(msg.content, "just text")
+        self.assertEqual(display, "just text")
 
     def test_message_input_passes_through(self):
         ctrl = Controller(FakeSession())
         original = Message(role="user", content="already built")
-        msg, display, errors, warnings = ctrl._build_user_message(original)
+        msg, display = ctrl._build_user_message(original)
         self.assertIs(msg, original)
         self.assertEqual(display, "already built")
-        self.assertEqual(errors, [])
-        self.assertEqual(warnings, [])
-
-    def test_message_with_empty_text_uses_attachment_placeholder(self):
-        ctrl = Controller(FakeSession())
-        empty = Message(role="user", content="")
-        _, display, _, _ = ctrl._build_user_message(empty)
-        self.assertEqual(display, "(attachment)")
 
 
 class TestRunWorkerGuards(unittest.TestCase):

@@ -14,7 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))  # repo root
 from rich.cells import cell_len
 
 from python_agent_harness import __version__
-from python_agent_harness.core.models import ImagePart, Message, TextPart
+from python_agent_harness.core.models import Message
 from python_agent_harness.session import config
 from python_agent_harness.tui import SLASH_COMMANDS, UiQuestion
 from tests.support import plan_cleanup  # noqa: F401,E402  (side-effect: auto-remove /tmp plan dirs)
@@ -629,7 +629,6 @@ class TestTuiRun(unittest.TestCase):
         out = buf.getvalue()
         self.assertIn("commands", out)
         self.assertIn("input", out)
-        self.assertIn("attach", out)
         indent = " " * (1 + len("commands") + 2)  # border + label column + padding
         self.assertRegex(out, rf"\n│{indent}\S")
         for line in out.splitlines():
@@ -703,7 +702,7 @@ class TestTuiRun(unittest.TestCase):
         tui.console.print(tui._banner())
         out = buf.getvalue()
         lines = [line.strip().strip("│").strip() for line in out.splitlines()]
-        for label in ("commands", "input", "keys", "attach", "project"):
+        for label in ("commands", "input", "keys", "project"):
             self.assertIn(label, lines, f"{label} not alone on its row:\n{out}")
         # the values are still rendered (a stacked label must not be the
         # whole row)
@@ -934,34 +933,6 @@ class TestTuiRun(unittest.TestCase):
         ):
             tui._start_agent("next task")
         self.assertEqual(tui.session.todos, [])
-
-    def test_start_agent_message_with_image_warns_on_text_only_model(self):
-        """A pre-built Message (slash command path) with an ImagePart must
-        trigger the 'model does not support image input' warning — the
-        string path already did, but the Message path skipped it."""
-        tui, buf = make_tui()
-        msg = Message(
-            role="user",
-            content=[TextPart(text="review this"), ImagePart(data=b"\x89PNG")],
-        )
-        with (
-            mock.patch.object(tui, "_run_agent"),
-            mock.patch.object(tui, "_run_live", return_value=False),
-        ):
-            tui._start_agent(msg)
-        self.assertIn("does not support image input", buf.getvalue())
-
-    def test_start_agent_message_without_image_no_warning(self):
-        """A pre-built Message with no ImagePart must NOT trigger the
-        image warning."""
-        tui, buf = make_tui()
-        msg = Message(role="user", content=[TextPart(text="just text")])
-        with (
-            mock.patch.object(tui, "_run_agent"),
-            mock.patch.object(tui, "_run_live", return_value=False),
-        ):
-            tui._start_agent(msg)
-        self.assertNotIn("does not support image input", buf.getvalue())
 
 
 if __name__ == "__main__":

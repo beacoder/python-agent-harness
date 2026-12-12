@@ -682,14 +682,14 @@ class TestToolResultImages(unittest.TestCase):
         self.assertIn("not shown: model does not support image input", loop.messages[-1].content)
 
     def test_image_budget_defaults(self):
-        """Per image 20 MiB (enforced at load); history-wide at least 100 MiB,
-        so several maximum-size images fit before any eviction."""
+        """Per image 20 MiB (enforced at load); history-wide 32 MiB, so a
+        maximum-size image fits and the base64 request stays bounded."""
         from python_agent_harness.io.attachments import MAX_IMAGE_SIZE
         from python_agent_harness.session import config as cfg
 
         self.assertEqual(MAX_IMAGE_SIZE, 20 * 1024 * 1024)
-        self.assertGreaterEqual(cfg.TOOL_IMAGE_MAX_BYTES, 100 * 1024 * 1024)
-        self.assertGreaterEqual(cfg.TOOL_IMAGE_MAX_BYTES // MAX_IMAGE_SIZE, 5)
+        self.assertEqual(cfg.TOOL_IMAGE_MAX_BYTES, 32 * 1024 * 1024)
+        self.assertGreaterEqual(cfg.TOOL_IMAGE_MAX_BYTES, MAX_IMAGE_SIZE)
 
     def test_round_image_budget_drops_excess_with_note(self):
         from python_agent_harness.core.models import ImagePart

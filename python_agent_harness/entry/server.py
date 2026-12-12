@@ -131,6 +131,7 @@ from ..core.models import api_safe
 from ..session.session import Session
 from .controller import Controller
 from .headless import (
+    EMPTY_PROMPT_ERROR,
     PROTOCOL_VERSION,
     JsonlView,
     _cancelled_now,
@@ -589,18 +590,6 @@ class AgentServer:
             self._cancel_pending.clear()
             self.session.cancel()
         model = self.session.model
-        if handle is None:
-            # Failure before start, headless contract: the result line is
-            # the only line of the run (seq 1, run_id echoed).  Nothing
-            # ran, so usage is zeros — the previous run's totals must
-            # not leak onto this run's result line.
-            view.emit_result(
-                "",
-                errors=["nothing to send"],
-                usage={"input": 0, "output": 0, "rounds": 0},
-                model=model,
-            )
-            return
         # Flush events the worker emitted between submit() and now (the
         # emit_start contract: start is guaranteed to be the first line).
         view.emit_start(prompt, list(handle.warnings))
@@ -637,7 +626,7 @@ class AgentServer:
             return
         prompt = op.get("prompt")
         if not isinstance(prompt, str) or not prompt.strip():
-            self._error("protocol", "submit requires a non-empty prompt", op_id)
+            self._error("protocol", EMPTY_PROMPT_ERROR, op_id)
             return
         with self._active_guard:
             if self._active_run_id is not None:

@@ -36,7 +36,7 @@ from .base import PendingToolResult, Tool, ToolContext, ToolResult
 
 MCP_PREFIX = "mcp__"
 
-# one image size limit for every image source (@file, Read, MCP)
+# one image size limit for every image source (Read, MCP)
 MCP_MAX_IMAGE_BYTES = MAX_IMAGE_SIZE
 
 
@@ -50,8 +50,9 @@ def normalize_mcp_result(result: dict[str, Any]) -> str:
 
     Text blocks become text; image blocks become ``ImagePart``s (the
     runner delivers them as a harness-injected user message, since
-    backends only accept string tool content); audio/resource blocks
-    become readable placeholders (base64 must not flood the context);
+    backends only accept string tool content); audio, resource-link
+    and embedded-resource blocks become readable placeholders (base64
+    must not flood the context; a linked URL is never fetched);
     structured content is JSON-serialized.  A server-reported error
     becomes an ``Error: ...`` string.
     """
@@ -104,11 +105,16 @@ def _render_block(
             f"[audio omitted: mimeType={block.get('mime_type')}, {len(data)} chars of base64 data]",
             None,
         )
+    if kind == "resource_link":
+        # a pointer, not content: the model can download it with Bash if needed
+        uri = block.get("uri") or "(no uri)"
+        mime = block.get("mime_type")
+        suffix = f" ({str(mime)[:64]})" if mime else ""
+        return f"[resource link: {uri}{suffix}]", None
     if kind == "resource":
-        return _render_resource(block), None
-    if kind == "embedded_resource":
+        # EmbeddedResource: the contents (uri + text or blob) are nested
         resource = block.get("resource")
-        inner = _render_resource(resource) if isinstance(resource, dict) else str(resource)
+        inner = _render_resource(resource if isinstance(resource, dict) else {})
         return f"[embedded resource: {inner}]", None
     return str(block), None
 
@@ -120,9 +126,10 @@ def _render_image_block(
 
     The placeholder keeps the tool result self-describing (and is all a
     text-only model sees).  Undecodable data, bytes that are not a
-    PNG/JPEG/GIF/WebP image, or an oversized image degrades to the omitted
-    placeholder: a rejected image would stay in the history and fail
-    every later request.  ATTACH false (error results) always omits.
+    PNG/JPEG/GIF/WebP image, or an oversized image degrades to the
+    omitted placeholder: a rejected image would stay in the history and
+    fail every later request.  ATTACH false (error results) always
+    omits.
     """
     data = block.get("data") or ""
     # server-controlled: bound what lands in the placeholder text
@@ -172,15 +179,15 @@ def _decoded_size(data: str) -> int:
 
 
 def _render_resource(resource: dict[str, Any]) -> str:
+    """Text or blob resource contents → placeholder text (a blob is never inlined)."""
     uri = resource.get("uri") or "(no uri)"
-    if resource.get("type") == "text_resource" and resource.get("text"):
-        return f"[resource {uri}]\n{resource['text']}"
-    data = resource.get("data")
-    if data:
-        return (
-            f"[resource {uri} omitted: mimeType={resource.get('mime_type')}, "
-            f"{len(str(data))} chars]"
-        )
+    text = resource.get("text")
+    if isinstance(text, str) and text:
+        return f"[resource {uri}]\n{text}"
+    blob = resource.get("blob")
+    if blob:
+        mime = str(resource.get("mime_type"))[:64]
+        return f"[resource {uri} omitted: mimeType={mime}, {len(str(blob))} chars]"
     return f"[resource {uri}]"
 
 

@@ -273,15 +273,10 @@ class SlashCompleter(Completer):
                 # not a command: complete it as a path below
             elif "\n" not in text:
                 arg = text.split(" ", 1)[1]
-                if arg.startswith("@"):
-                    yield from self._complete_paths(arg[1:])
-                else:
-                    yield from self._complete_paths(arg)
+                yield from self._complete_paths(arg)
                 return
         token = _last_token(text)
-        if token.startswith("@"):
-            yield from self._complete_paths(token[1:])
-        elif token:
+        if token:
             yield from self._complete_paths(token)
 
 

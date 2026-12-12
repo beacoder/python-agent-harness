@@ -19,14 +19,13 @@ from rich.console import Console
 from rich.live import Live
 from rich.text import Text
 
-from ..core.models import Message, TextPart
+from ..core.models import Message
 from ..entry.restore import (
     PROJECT_KEY,
     apply_saved_session,
     load_saved_session,
     resolve_session_path,
 )
-from ..io.attachments import parse_at_references
 from ..io.paths import msys_to_native
 from ..io.persistence import (
     SessionPersistence,
@@ -393,23 +392,7 @@ class CommandMixin:
 
                 restore = _restore
         self.console.print(f"[cyan]/{safe_markup(name)}: {safe_markup(kickoff.strip())}[/cyan]")
-        # Parse @file references in the kickoff (e.g. "/review @diff.patch"):
-        # images become ImagePart attachments, text files TextPart ones, and
-        # the @path token is stripped from the text.
-        cleaned_kickoff, attachments, errors = parse_at_references(
-            kickoff, str(self._controller.project_dir)
-        )
-        for err in errors:
-            self.console.print(f"[red]@{safe_markup(err.path)}: {safe_markup(err.message)}[/red]")
-        if attachments:
-            parts: list[Any] = []
-            if cleaned_kickoff.strip():
-                parts.append(TextPart(text=cleaned_kickoff))
-            for att in attachments:
-                parts.append(att.part)
-            kickoff_msg = Message(role="user", content=parts)
-        else:
-            kickoff_msg = Message(role="user", content=cleaned_kickoff)
+        kickoff_msg = Message(role="user", content=kickoff)
         self._start_agent(kickoff_msg, system=system, restore=restore)
 
     # ------------------------------------------------------------------

@@ -27,7 +27,7 @@ from rich.panel import Panel
 from rich.table import Table
 from rich.text import Text
 
-from ..core.models import ImagePart, api_safe, display_args
+from ..core.models import api_safe, display_args
 from ..io.diffrender import render_diff
 from ..io.text_filter import is_mode_reminder_text, strip_final_check
 from ..prompts import RESERVED_AGENT_NAME
@@ -239,22 +239,6 @@ def _is_injected_user_text(text: str) -> bool:
     return is_mode_reminder_text(text)
 
 
-def _image_indicator(msg: Any) -> str:
-    """A short ``[📎 N image(s)]`` suffix for user messages with images.
-
-    ``Message.text()`` skips ``ImagePart`` objects, so without this the
-    conversation panel gives no visual cue that an image was attached.
-    """
-    content = getattr(msg, "content", None)
-    if not isinstance(content, list):
-        return ""
-    count = sum(1 for p in content if isinstance(p, ImagePart))
-    if not count:
-        return ""
-    noun = "image" if count == 1 else "images"
-    return f" [📎 {count} {noun}]"
-
-
 # shared with the headless view (python_agent_harness.io.text_filter); the
 # underscore-prefixed names are kept for existing importers
 _strip_final_check = strip_final_check
@@ -376,7 +360,6 @@ class RenderMixin:
                 Text("Enter newline · Esc+Enter or Alt+Enter submit · Tab complete · ↑↓ history"),
             ),
             ("keys", Text("Ctrl-C cancels the running task · Ctrl-D or /exit quits")),
-            ("attach", Text("@path image/text file · @https://… web image")),
             ("project", Text(project, no_wrap=True, overflow="ellipsis")),
         ]
         if logs:
@@ -498,11 +481,10 @@ class RenderMixin:
                 if m.injected or _is_injected_user_text(m.text()):
                     continue
                 body = text if full else _tail_lines(text, 12)
-                indicator = _image_indicator(m)
-                if body.strip() or indicator:
+                if body.strip():
                     rows.append(
                         Markdown(
-                            f"**user:** {body.strip()}{indicator}",
+                            f"**user:** {body.strip()}",
                             style=USER_STYLE,
                             hyperlinks=False,
                         )

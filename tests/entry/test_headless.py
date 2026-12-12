@@ -176,7 +176,6 @@ class TestRunHeadless(unittest.TestCase):
             worker=worker,
             seq=1,
             display_text="hi",
-            errors=[],
             warnings=[],
         )
 
@@ -196,17 +195,6 @@ class TestRunHeadless(unittest.TestCase):
         ctrl.attach_view.assert_called_once()
         ctrl.submit.assert_called_once_with("hello", max_rounds=None, timeout=None)
         self.assertFalse(worker.is_alive())  # join() completed
-
-    def test_returns_1_when_nothing_to_send(self):
-        import unittest.mock as mock
-
-        session = mock.Mock()
-        session.last_messages = []
-        with mock.patch("python_agent_harness.entry.headless.Controller") as ctrl_cls:
-            ctrl = ctrl_cls.return_value
-            ctrl.submit.return_value = None
-            rc = run_headless(session, "@missing.txt")
-        self.assertEqual(rc, 1)
 
     def test_warnings_printed_to_err(self):
         import unittest.mock as mock
@@ -499,6 +487,16 @@ class TestRestoreSession(unittest.TestCase):
             ok = restore_session(ctrl, path, err)
         self.assertTrue(ok)
         self.assertIn("has no matching profile", err.getvalue())
+
+    def test_empty_prompt_rejected_before_submit(self):
+        for prompt in ("", "  \n"):
+            session = mock.Mock()
+            err = io.StringIO()
+            with mock.patch("python_agent_harness.entry.headless.Controller") as ctrl_cls:
+                rc = run_headless(session, prompt, err=err)
+            self.assertEqual(rc, 1)
+            ctrl_cls.return_value.submit.assert_not_called()
+            self.assertIn("non-empty prompt", err.getvalue())
 
     def test_restore_failure_exit_code(self):
         session = mock.Mock()
@@ -845,7 +843,6 @@ class TestRunHeadlessJsonl(unittest.TestCase):
             worker=worker,
             seq=1,
             display_text="hi",
-            errors=[],
             warnings=[],
         )
 
@@ -915,38 +912,6 @@ class TestRunHeadlessJsonl(unittest.TestCase):
         start = json.loads(out.getvalue().splitlines()[0])
         self.assertEqual(start["warnings"], ["model x does not support image input"])
 
-    def test_returns_1_when_nothing_to_send(self):
-        import json
-        import unittest.mock as mock
-
-        session = mock.Mock()
-        session.last_messages = []
-        session.cancel_event = threading.Event()
-        session.model = "m-test"
-        session.usage_totals = {"input": 0, "output": 0, "rounds": 0}
-        out = io.StringIO()
-        with mock.patch("python_agent_harness.entry.headless.Controller") as ctrl_cls:
-            ctrl_cls.return_value.submit.return_value = None
-            rc = run_headless_jsonl(session, "@missing.txt", out=out)
-        self.assertEqual(rc, 1)
-        lines = [json.loads(line) for line in out.getvalue().splitlines() if line]
-        # result is the only line (no start), with the failure reason
-        self.assertEqual(len(lines), 1)
-        self.assertEqual(
-            lines[0],
-            {
-                "seq": 1,
-                "protocol": 1,
-                "type": "result",
-                "answer": "",
-                "errors": [{"code": "nothing", "message": "nothing to send"}],
-                "error_messages": ["nothing to send"],
-                "cancelled": False,
-                "usage": {"input": 0, "output": 0, "rounds": 0},
-                "model": "m-test",
-            },
-        )
-
     def test_returns_1_when_error_notified(self):
         """An "error" notification during the run must yield exit code 1."""
         import json
@@ -978,6 +943,29 @@ class TestRunHeadlessJsonl(unittest.TestCase):
         self.assertEqual(result["type"], "result")
         self.assertEqual(result["error_messages"], ["no quota"])
         self.assertEqual(result["errors"], [{"code": "unknown", "message": "no quota"}])
+
+    def test_empty_prompt_emits_result_line(self):
+        import json
+        import unittest.mock as mock
+
+        session = mock.Mock()
+        session.last_messages = []
+        session.cancel_event = threading.Event()
+        session.model = "m-test"
+        session.usage_totals = {"input": 0, "output": 0, "rounds": 0}
+        out = io.StringIO()
+        with mock.patch("python_agent_harness.entry.headless.Controller") as ctrl_cls:
+            rc = run_headless_jsonl(session, " ", out=out, err=io.StringIO())
+        self.assertEqual(rc, 1)
+        ctrl_cls.return_value.submit.assert_not_called()
+        lines = [json.loads(line) for line in out.getvalue().splitlines() if line]
+        # result is the only line (no start), like a restore failure
+        self.assertEqual(len(lines), 1)
+        self.assertEqual(lines[0]["type"], "result")
+        self.assertEqual(
+            lines[0]["errors"],
+            [{"code": "protocol", "message": "submit requires a non-empty prompt"}],
+        )
 
     def test_restore_failure_emits_result_line(self):
         import json
@@ -1219,7 +1207,7 @@ class TestProtocolHardening(unittest.TestCase):
         session.last_messages = [Message(role="assistant", content="done")]
         worker = threading.Thread(target=lambda: None)
         worker.start()
-        handle = RunHandle(worker=worker, seq=1, display_text="hi", errors=[], warnings=[])
+        handle = RunHandle(worker=worker, seq=1, display_text="hi", warnings=[])
         out = io.StringIO()
         with mock.patch("python_agent_harness.entry.headless.Controller") as ctrl_cls:
             ctrl_cls.return_value.submit.return_value = handle
@@ -1240,7 +1228,7 @@ class TestProtocolHardening(unittest.TestCase):
         session.last_messages = [Message(role="assistant", content="caf\udce9 done")]
         worker = threading.Thread(target=lambda: None)
         worker.start()
-        handle = RunHandle(worker=worker, seq=1, display_text="hi", errors=[], warnings=[])
+        handle = RunHandle(worker=worker, seq=1, display_text="hi", warnings=[])
         with (
             tempfile.TemporaryDirectory() as d,
             open(os.path.join(d, "out.jsonl"), "w", encoding="utf-8", errors="strict") as out,
@@ -1262,7 +1250,7 @@ class TestProtocolHardening(unittest.TestCase):
         session.last_messages = [Message(role="assistant", content="caf\udce9 done")]
         worker = threading.Thread(target=lambda: None)
         worker.start()
-        handle = RunHandle(worker=worker, seq=1, display_text="hi", errors=[], warnings=[])
+        handle = RunHandle(worker=worker, seq=1, display_text="hi", warnings=[])
         with (
             tempfile.TemporaryDirectory() as d,
             open(os.path.join(d, "out.txt"), "w", encoding="utf-8", errors="strict") as out,
@@ -1292,7 +1280,7 @@ class TestProtocolHardening(unittest.TestCase):
         session.last_messages = [Message(role="assistant", content="done")]
         worker = threading.Thread(target=lambda: None)
         worker.start()
-        handle = RunHandle(worker=worker, seq=1, display_text="hi", errors=[], warnings=[])
+        handle = RunHandle(worker=worker, seq=1, display_text="hi", warnings=[])
 
         def swap_totals(prompt, **kwargs):
             # emulate Controller.submit: the run bumps a NEW dict
@@ -1312,7 +1300,7 @@ class TestProtocolHardening(unittest.TestCase):
         session.cancel_event.set()
         worker = threading.Thread(target=lambda: None)
         worker.start()
-        handle = RunHandle(worker=worker, seq=1, display_text="hi", errors=[], warnings=[])
+        handle = RunHandle(worker=worker, seq=1, display_text="hi", warnings=[])
         out = io.StringIO()
         with mock.patch("python_agent_harness.entry.headless.Controller") as ctrl_cls:
             ctrl_cls.return_value.submit.return_value = handle
@@ -1326,7 +1314,7 @@ class TestProtocolHardening(unittest.TestCase):
         session = self._session()
         worker = threading.Thread(target=lambda: None)
         worker.start()
-        handle = RunHandle(worker=worker, seq=1, display_text="hi", errors=[], warnings=[])
+        handle = RunHandle(worker=worker, seq=1, display_text="hi", warnings=[])
         out = io.StringIO()
         with mock.patch("python_agent_harness.entry.headless.Controller") as ctrl_cls:
             ctrl_cls.return_value.submit.return_value = handle
@@ -1390,7 +1378,7 @@ class TestProtocolHardening(unittest.TestCase):
         session.cancel_event.set()
         worker = threading.Thread(target=lambda: None)
         worker.start()
-        handle = RunHandle(worker=worker, seq=1, display_text="hi", errors=[], warnings=[])
+        handle = RunHandle(worker=worker, seq=1, display_text="hi", warnings=[])
         err = io.StringIO()
         out = io.StringIO()
         with mock.patch("python_agent_harness.entry.headless.Controller") as ctrl_cls:
@@ -1403,7 +1391,7 @@ class TestProtocolHardening(unittest.TestCase):
         session = self._session()
         worker = threading.Thread(target=lambda: None)
         worker.start()
-        handle = RunHandle(worker=worker, seq=1, display_text="hi", errors=[], warnings=[])
+        handle = RunHandle(worker=worker, seq=1, display_text="hi", warnings=[])
         with mock.patch("python_agent_harness.entry.headless.Controller") as ctrl_cls:
             ctrl_cls.return_value.submit.return_value = handle
             rc = run_headless(session, "hi", max_rounds=3, timeout=10.0)
@@ -1509,7 +1497,6 @@ class TestStructuredErrors(unittest.TestCase):
         cases = {
             "Error: round budget exhausted before the run finished": "budget",
             "Error: run exceeded the 90s wall-clock limit": "timeout",
-            "nothing to send": "nothing",
             "restore failed": "restore",
             "run produced no answer": "no_answer",
             "Error: API error 429: no quota": "unknown",
@@ -1543,15 +1530,15 @@ class TestStructuredErrors(unittest.TestCase):
 
         self.assertEqual(_structured_errors(None), [])
         self.assertEqual(_structured_errors([]), [])
-        structured = _structured_errors(["nothing to send", "no quota"])
+        structured = _structured_errors(["restore failed", "no quota"])
         self.assertEqual(
             structured,
             [
-                {"code": "nothing", "message": "nothing to send"},
+                {"code": "restore", "message": "restore failed"},
                 {"code": "unknown", "message": "no quota"},
             ],
         )
-        self.assertEqual([e["message"] for e in structured], ["nothing to send", "no quota"])
+        self.assertEqual([e["message"] for e in structured], ["restore failed", "no quota"])
 
     def test_result_line_carries_protocol_and_mirrors(self):
         out = io.StringIO()

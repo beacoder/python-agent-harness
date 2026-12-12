@@ -368,11 +368,6 @@ class Tui(RenderMixin, InputMixin, CommandMixin):
         worker thread.
         """
         handle = self._controller.submit(text, system=system, restore=restore)
-        if handle is None:
-            # all @file references failed and nothing else to send
-            return
-        for err in handle.errors:
-            self.console.print(f"[red]@{safe_markup(err.path)}: {safe_markup(err.message)}[/red]")
         for warning in handle.warnings:
             self.console.print(f"[yellow]warning: {safe_markup(warning)}[/yellow]")
         self.stream_text = ""

@@ -407,14 +407,6 @@ class TestUserPromptTexts(unittest.TestCase):
             user_prompt_texts([Message(role="user", content="do it"), media]), ["do it"]
         )
 
-    def test_data_url_image_never_written_as_placeholder(self):
-        """A user image held as a data URL gets a bare placeholder, not its data."""
-        url = "data:image/png;base64," + "A" * 64
-        msg = Message(role="user", content=[TextPart(text="look"), ImagePart(url=url)])
-        (text,) = user_prompt_texts([msg])
-        self.assertIn("[image was attached]", text)
-        self.assertNotIn("base64", text)
-
     def test_returns_every_user_prompt_oldest_first(self):
         msgs = [
             {"role": "user", "content": "first"},
@@ -534,54 +526,6 @@ class TestUserPromptTexts(unittest.TestCase):
             }
         ]
         self.assertEqual(user_prompt_texts(msgs), ["hello world"])
-
-    def test_image_part_gets_placeholder_note(self):
-        """A multimodal user message must survive compaction with a note
-        that an image was attached — otherwise the model loses all
-        indication the image ever existed."""
-        msgs = [
-            Message(
-                role="user",
-                content=[
-                    TextPart(text="what is this?"),
-                    ImagePart(data=b"\x89PNG", media_type="image/png", path="/tmp/shot.png"),
-                ],
-            ),
-        ]
-        self.assertEqual(
-            user_prompt_texts(msgs),
-            ["what is this?\n[image was attached: /tmp/shot.png]"],
-        )
-
-    def test_url_image_part_gets_placeholder_note(self):
-        """A URL-based image must survive compaction with its URL in the
-        note, so the model knows which image was attached."""
-        msgs = [
-            Message(
-                role="user",
-                content=[
-                    TextPart(text="what is this?"),
-                    ImagePart.from_url("https://example.com/image.jpg"),
-                ],
-            ),
-        ]
-        self.assertEqual(
-            user_prompt_texts(msgs),
-            ["what is this?\n[image was attached: https://example.com/image.jpg]"],
-        )
-
-    def test_image_only_message_dropped(self):
-        """An image-only prompt has no text; the image's content is
-        already captured in the summary, so the prompt is dropped (the
-        existing empty-text guard) rather than kept as a bare note."""
-        msgs = [
-            Message(role="user", content=[ImagePart(data=b"\x89PNG", media_type="image/png")]),
-        ]
-        self.assertEqual(user_prompt_texts(msgs), [])
-
-    def test_no_image_part_no_note(self):
-        msgs = [Message(role="user", content=[TextPart(text="plain text")])]
-        self.assertEqual(user_prompt_texts(msgs), ["plain text"])
 
 
 class TestCompactedMessages(unittest.TestCase):
