@@ -150,6 +150,29 @@ class TestTuiRun(unittest.TestCase):
         rows = tui._build_history_rows()
         self.assertEqual(len(rows), 1)  # current prompt; resume message is hidden
 
+    def test_media_evicted_notify_keeps_current_prompt_in_live_panel(self):
+        """Evicting an earlier run's tool media shifts the history left; the
+        live panel re-anchors on the current prompt instead of skipping it."""
+        from python_agent_harness.core.models import ImagePart
+
+        tui, _ = make_tui()
+        tui.round_start = 3  # recorded at run start: [q1, a1, media]
+        tui.round_user_text = "CURRENT PROMPT"
+        # the old media message (index 2) was evicted during this run
+        tui.session.last_messages = [
+            Message(role="user", content="q1"),
+            Message(role="assistant", content="a1"),
+            Message(role="user", content="CURRENT PROMPT"),
+            Message(role="assistant", content="working"),
+            Message(role="user", content=[ImagePart(data=b"x")], injected=True),
+        ]
+        tui._on_notify("media_evicted", 1)
+        self.assertEqual(tui.round_start, 2)
+        self.assertTrue(tui._history_dirty)
+        out = "".join(str(getattr(r, "markup", r)) for r in tui._build_history_rows())
+        self.assertIn("CURRENT PROMPT", out)
+        self.assertNotIn("q1", out)
+
     def test_compact_notify_without_prompts_starts_at_zero(self):
         tui, _ = make_tui()
         tui.round_start = 5

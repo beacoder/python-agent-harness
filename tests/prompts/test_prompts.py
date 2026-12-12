@@ -391,6 +391,30 @@ class TestLoadTaskCompletionRules(unittest.TestCase):
 
 
 class TestUserPromptTexts(unittest.TestCase):
+    def test_tool_media_and_eviction_note_not_replayed(self):
+        """The injected tool-media message (incl. its eviction note) is not a
+        user request, and its data-URL images must never become text."""
+        url = "data:image/png;base64," + "A" * 64
+        media = Message(
+            role="user",
+            injected=True,
+            content=[
+                TextPart(text="[2 images from earlier tool results removed]"),
+                ImagePart(url=url),
+            ],
+        )
+        self.assertEqual(
+            user_prompt_texts([Message(role="user", content="do it"), media]), ["do it"]
+        )
+
+    def test_data_url_image_never_written_as_placeholder(self):
+        """A user image held as a data URL gets a bare placeholder, not its data."""
+        url = "data:image/png;base64," + "A" * 64
+        msg = Message(role="user", content=[TextPart(text="look"), ImagePart(url=url)])
+        (text,) = user_prompt_texts([msg])
+        self.assertIn("[image was attached]", text)
+        self.assertNotIn("base64", text)
+
     def test_returns_every_user_prompt_oldest_first(self):
         msgs = [
             {"role": "user", "content": "first"},

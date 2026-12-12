@@ -239,6 +239,12 @@ class Tui(RenderMixin, InputMixin, CommandMixin):
                 self.round_start = _last_prompt_index(self._controller.last_messages or [])
                 self.round_user_text = ""
                 self._history_dirty = True
+        elif kind == "media_evicted":
+            # older tool media was removed from the shared history, so the
+            # recorded round start may now point past the current prompt
+            with self.lock:
+                self.round_start = _last_prompt_index(self._controller.last_messages or [])
+                self._history_dirty = True
         elif kind == "retry":
             # A connection error mid-stream: the client discarded the
             # partial response and is retrying on a fresh connection —

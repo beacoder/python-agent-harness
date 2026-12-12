@@ -30,13 +30,14 @@ import threading
 from typing import Any
 
 from ..core.models import ContentPart, ImagePart
+from ..io.attachments import MAX_IMAGE_SIZE, sniff_image_type
 from ..mcp.manager import MCPManager, MCPToolSpec
 from .base import PendingToolResult, Tool, ToolContext, ToolResult
 
 MCP_PREFIX = "mcp__"
 
-# 5 MiB is the strictest common per-image limit (Anthropic).
-MCP_MAX_IMAGE_BYTES = 5 * 1024 * 1024
+# one image size limit for every image source (@file, Read, MCP)
+MCP_MAX_IMAGE_BYTES = MAX_IMAGE_SIZE
 
 
 def mcp_tool_name(server: str, tool: str) -> str:
@@ -156,24 +157,6 @@ def _render_image_block(
     url = f"data:{kind};base64,{base64.b64encode(raw).decode('ascii')}"
     # neutral wording: the runner notes it if the image is not shown after all
     return f"[image: {kind}, {len(raw)} bytes]", ImagePart(url=url, media_type=kind)
-
-
-_IMAGE_SIGNATURES = (
-    (b"\x89PNG\r\n\x1a\n", "image/png"),
-    (b"\xff\xd8\xff", "image/jpeg"),
-    (b"GIF87a", "image/gif"),
-    (b"GIF89a", "image/gif"),
-)
-
-
-def sniff_image_type(raw: bytes) -> str | None:
-    """MIME type from RAW's magic bytes, for the formats vision backends accept."""
-    for signature, kind in _IMAGE_SIGNATURES:
-        if raw.startswith(signature):
-            return kind
-    if raw[:4] == b"RIFF" and raw[8:12] == b"WEBP":
-        return "image/webp"
-    return None
 
 
 def _decoded_size(data: str) -> int:

@@ -12,7 +12,14 @@ from __future__ import annotations
 
 import os
 
-from .base import Tool, ToolContext, resolve_path
+from ..io.attachments import (
+    IMAGE_EXTENSIONS,
+    SNIFF_BYTES,
+    AttachmentError,
+    load_image,
+    sniff_image_type,
+)
+from .base import Tool, ToolContext, ToolResult, resolve_path
 from .filesystem import READ_SIZE_LIMIT, _spool
 
 
@@ -25,6 +32,8 @@ class Read(Tool):
 - Before editing any file (required)
 - You know the exact file path
 - Understanding code structure and implementation
+- You need to SEE an image (screenshot, diagram, chart) — the image is
+  returned to you, so this is how you verify rendered output
 
 **When NOT to use `Read`:**
 - Searching for files by name → use `Glob`
@@ -36,6 +45,8 @@ class Read(Tool):
 - Recommended to read the whole file by omitting `start_line`/`end_line` when possible
 - Always read before editing - the `Edit` tool will error otherwise
 - Can read multiple files in parallel by making multiple `Read` calls
+- Image files (png/jpg/gif/webp) are returned as images, not text; line
+  ranges do not apply to them
 """
     description = (
         "Read file contents between specified line numbers `start_line` and "
@@ -45,7 +56,9 @@ class Read(Tool):
         f"Files over {READ_SIZE_LIMIT // 1024} KB in size can only be read by "
         "specifying a line range.\n"
         "Very large line ranges are spilled to a temp file (see the 'Stored "
-        "in:' path); use Read to view the full output."
+        "in:' path); use Read to view the full output.\n\n"
+        "Image files (png/jpg/gif/webp) are returned as images you can see, "
+        "not as text."
     )
     parameters = {
         "type": "object",
@@ -63,6 +76,26 @@ class Read(Tool):
         "required": ["file_path"],
     }
 
+    @staticmethod
+    def _image_type(full: str) -> str | None:
+        """The image MIME type of FULL, or None when it is not an image.
+
+        The magic-byte check catches an extensionless screenshot, which
+        would otherwise be read as text and dump binary into context.
+        It runs whatever the size: an oversized image must be reported
+        as one by ``load_image``, not fall through to the text path.
+        """
+        ext = os.path.splitext(full)[1].lower()
+        if ext in IMAGE_EXTENSIONS:
+            return IMAGE_EXTENSIONS[ext]
+        if ext:
+            return None
+        try:
+            with open(full, "rb") as f:
+                return sniff_image_type(f.read(SNIFF_BYTES))
+        except OSError:
+            return None
+
     def run(self, args: dict, ctx: ToolContext) -> str:
         path = args["file_path"]
         full = resolve_path(path, ctx.cwd)
@@ -74,6 +107,20 @@ class Read(Tool):
             return f"Error: cannot read {path}: {e}"
         start = args.get("start_line")
         end = args.get("end_line")
+        # Images are returned as media parts, not text: the runner
+        # delivers them as a harness-injected user message.  Checked
+        # before the size limit — images may be far larger than text.
+        media_type = self._image_type(full)
+        if media_type is not None:
+            if start is not None or end is not None:
+                return f"Error: {path} is an image; line ranges do not apply"
+            # the media is never re-read as bytes: hold one data-URL copy
+            part = load_image(full, path, media_type, keep_bytes=False)
+            if isinstance(part, AttachmentError):
+                return f"Error: {part.message}"
+            kb = f"{size / 1024:.0f} KB" if size >= 1024 else f"{size} bytes"
+            # neutral wording: the runner notes it if the image is not shown after all
+            return ToolResult(f"[image: {path} ({part.media_type}, {kb})]", [part])
         if start is None and end is None:
             if size > READ_SIZE_LIMIT:
                 return (

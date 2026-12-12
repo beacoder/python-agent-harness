@@ -306,16 +306,30 @@ class TestNormalizeMCPResult(unittest.TestCase):
         self.assertEqual(out.parts[0].media_type, "image/jpeg")
         self.assertIn("[image: image/jpeg,", out)
 
-    def test_sniff_image_type(self):
-        from python_agent_harness.tools.mcp import sniff_image_type
+    def test_one_detector_and_limit_for_every_image_source(self):
+        """MCP shares @file/Read's magic-byte detector and 20 MiB limit."""
+        from python_agent_harness.io import attachments
+        from python_agent_harness.tools import mcp as mcp_mod
 
-        self.assertEqual(sniff_image_type(PNG), "image/png")
-        self.assertEqual(sniff_image_type(b"\xff\xd8\xff\xdb"), "image/jpeg")
-        self.assertEqual(sniff_image_type(b"GIF87a..."), "image/gif")
-        self.assertEqual(sniff_image_type(b"GIF89a..."), "image/gif")
-        self.assertEqual(sniff_image_type(b"RIFF\x00\x00\x00\x00WEBPVP8 "), "image/webp")
-        self.assertIsNone(sniff_image_type(b"RIFF\x00\x00\x00\x00WAVE"))
-        self.assertIsNone(sniff_image_type(b""))
+        self.assertIs(mcp_mod.sniff_image_type, attachments.sniff_image_type)
+        self.assertEqual(mcp_mod.MCP_MAX_IMAGE_BYTES, attachments.MAX_IMAGE_SIZE)
+        self.assertEqual(mcp_mod.MCP_MAX_IMAGE_BYTES, 20 * 1024 * 1024)
+
+    def test_riff_audio_labelled_image_omitted(self):
+        wav = base64.b64encode(b"RIFF\x24\x00\x00\x00WAVEfmt " + b"\x00" * 24).decode()
+        out = normalize_mcp_result(
+            {"content": [{"type": "image", "data": wav, "mime_type": "image/webp"}]}
+        )
+        self.assertNotIsInstance(out, ToolResult)
+        self.assertIn("not a PNG/JPEG/GIF/WebP image", out)
+
+    def test_image_over_5mib_attached(self):
+        """No provider-specific 5 MiB cap: anything up to 20 MiB passes."""
+        raw = PNG + b"\x00" * (6 * 1024 * 1024)
+        out = normalize_mcp_result(
+            {"content": [{"type": "image", "data": base64.b64encode(raw).decode()}]}
+        )
+        self.assertIsInstance(out, ToolResult)
 
     def test_resource_link(self):
         result = {

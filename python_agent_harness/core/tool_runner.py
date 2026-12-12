@@ -19,7 +19,7 @@ from typing import TYPE_CHECKING, Any
 from ..io.paths import is_windows, repair_path_escapes
 from ..session import config
 from ..tools.base import PendingToolResult, ToolResult
-from .models import ImagePart, Message, TextPart, ToolCall
+from .models import ImagePart, Message, TextPart, ToolCall, is_injected_media_message
 
 if TYPE_CHECKING:
     from .agent import AgentLoop
@@ -79,16 +79,6 @@ def sanitize_tool_result(result: object) -> str:
     if isinstance(result, str):
         return result
     return str(result)
-
-
-def is_injected_media_message(m: Message) -> bool:
-    """True for the harness-injected user message carrying a tool's media parts."""
-    return (
-        m.role == "user"
-        and m.injected
-        and isinstance(m.content, list)
-        and any(not isinstance(p, (str, TextPart)) for p in m.content)
-    )
 
 
 def image_part_bytes(part: object) -> int:
@@ -177,7 +167,12 @@ class ToolRunner:
                 # appended feedback keeps the media; a rewritten result
                 # (redacted, blocked) must not ship the original images
                 if final != result and not final.startswith(result + "\n"):
+                    dropped = sum(1 for part in parts if isinstance(part, ImagePart))
                     parts = []
+                    if dropped:
+                        # the rewritten text may still describe the image
+                        note = f"[{_n_images(dropped)} not shown: result rewritten by a tool.after hook]"
+                        final = f"{final}\n{note}" if final else note
                 result = final
         if parts:
             parts, note = self._admit_media(parts)
@@ -267,6 +262,10 @@ class ToolRunner:
         loop.messages.append(Message(role="user", content=parts, injected=True))
         if loop.top_level and not loop._is_cancelled():
             loop.session.last_messages = list(loop.messages)
+            if evicted:
+                # earlier messages were removed: indexes into the shared
+                # history (the TUI's round start) must be recomputed
+                loop.session.notify("media_evicted", evicted)
 
     def _evict_media(self, new_count: int, new_bytes: int) -> int:
         """Drop the oldest tool media messages until NEW media fits; return images dropped."""

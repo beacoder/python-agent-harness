@@ -569,6 +569,130 @@ class TestReadTool(unittest.TestCase):
         self.assertIn("line00004-", out)
         self.assertNotIn("Showing lines", out)
 
+    def _write_png(self, name: str = "shot.png", data: bytes | None = None) -> str:
+        import base64
+
+        png = base64.b64decode(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+        )
+        p = os.path.join(self.tmp.name, name)
+        with open(p, "wb") as f:
+            f.write(png if data is None else data)
+        return p
+
+    def test_image_read_returns_media_part(self):
+        """An image file is returned as a ToolResult carrying an
+        ImagePart, so the model can actually see it."""
+        from python_agent_harness.core.models import ImagePart
+        from python_agent_harness.tools.base import ToolResult
+
+        p = self._write_png()
+        out = Read().run({"file_path": p}, ToolContext())
+        self.assertIsInstance(out, ToolResult)
+        self.assertIn("[image: ", out)
+        self.assertIn("image/png", out)
+        (part,) = out.parts
+        self.assertIsInstance(part, ImagePart)
+        self.assertEqual(part.media_type, "image/png")
+        self.assertEqual(part.path, p)
+        # held once, as a data URL (no raw-bytes copy)
+        self.assertIsNone(part.data)
+        self.assertTrue(part.url.startswith("data:image/png;base64,"))
+
+    def test_image_read_ignores_text_size_limit(self):
+        """Images are checked before READ_SIZE_LIMIT: a 1 MB image is
+        fine even though it exceeds the 400 KB text limit."""
+        p = self._write_png()
+        with open(p, "ab") as f:
+            f.write(b"\0" * (1024 * 1024))
+        self.assertGreater(os.path.getsize(p), self.fs.READ_SIZE_LIMIT)
+        out = Read().run({"file_path": p}, ToolContext())
+        self.assertIn("[image: ", out)
+
+    def test_image_read_rejects_line_range(self):
+        p = self._write_png()
+        out = Read().run({"file_path": p, "start_line": 1}, ToolContext())
+        self.assertIn("line ranges do not apply", out)
+
+    def test_image_read_rejects_bad_magic_bytes(self):
+        p = self._write_png(data=b"not a png at all")
+        out = Read().run({"file_path": p}, ToolContext())
+        self.assertIn("Error", out)
+        self.assertIn("does not look like", out)
+
+    def test_image_read_rejects_empty_file(self):
+        p = self._write_png(data=b"")
+        out = Read().run({"file_path": p}, ToolContext())
+        self.assertIn("Error", out)
+        self.assertIn("empty", out)
+
+    def test_mislabelled_image_read_with_detected_type(self):
+        """A JPEG saved as .png is returned as an image/jpeg image, not refused."""
+        from python_agent_harness.tools.base import ToolResult
+
+        p = self._write_png("shot.png", b"\xff\xd8\xff\xe0" + b"\x00" * 12)
+        out = Read().run({"file_path": p}, ToolContext())
+        self.assertIsInstance(out, ToolResult)
+        self.assertIn("image/jpeg", out)
+        self.assertEqual(out.parts[0].media_type, "image/jpeg")
+
+    def test_riff_audio_is_not_read_as_image(self):
+        """RIFF alone is WAV/AVI too: neither a misnamed .webp nor an
+        extensionless WAV may be returned as an image."""
+        from python_agent_harness.tools.base import ToolResult
+
+        wav = b"RIFF\x24\x00\x00\x00WAVEfmt " + b"\x00" * 24
+        out = Read().run({"file_path": self._write_png("fake.webp", wav)}, ToolContext())
+        self.assertNotIsInstance(out, ToolResult)
+        self.assertIn("does not look like", out)
+        out = Read().run({"file_path": self._write_png("sound", wav)}, ToolContext())
+        self.assertNotIsInstance(out, ToolResult)
+
+    def test_oversized_extensionless_image_reported_not_read_as_text(self):
+        """Detection runs whatever the size: an extensionless image over
+        the limit is reported as too large, not streamed as text."""
+        from python_agent_harness.io import attachments
+
+        p = self._write_png("shot")
+        with mock.patch.object(attachments, "MAX_IMAGE_SIZE", 10):
+            out = Read().run({"file_path": p}, ToolContext())
+        self.assertTrue(out.startswith("Error: image too large"), out)
+
+    def test_text_file_still_returns_plain_string(self):
+        p = self._write(3)
+        out = Read().run({"file_path": p}, ToolContext())
+        self.assertIsInstance(out, str)
+        self.assertNotIn("[image: ", out)
+
+    def test_extensionless_image_detected_by_magic_bytes(self):
+        """A screenshot written without an extension must not be read
+        as text (which would dump binary into the context)."""
+        import base64
+
+        png = base64.b64decode(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+        )
+        p = os.path.join(self.tmp.name, "shot")
+        with open(p, "wb") as f:
+            f.write(png)
+        out = Read().run({"file_path": p}, ToolContext())
+        self.assertIn("[image: ", out)
+        self.assertIn("image/png", out)
+
+    def test_extensionless_text_file_still_read_as_text(self):
+        p = os.path.join(self.tmp.name, "notes")
+        with open(p, "w") as f:
+            f.write("plain text")
+        out = Read().run({"file_path": p}, ToolContext())
+        self.assertEqual(out, "plain text")
+
+    def test_image_error_names_the_path_the_caller_gave(self):
+        """The error names the caller's path, not the resolved one."""
+        p = self._write_png(data=b"")
+        out = Read().run({"file_path": p}, ToolContext())
+        self.assertIn(p, out)
+        self.assertNotIn("cannot read", out)
+
     def test_full_read_too_large_refuses_like_gptel(self):
         p = self._write(20000)
         self.assertGreater(os.path.getsize(p), self.fs.READ_SIZE_LIMIT)

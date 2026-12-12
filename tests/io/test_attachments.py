@@ -307,13 +307,126 @@ class TestParseAtReferences(unittest.TestCase):
         self.assertEqual(len(errors), 1)
         self.assertIn("does not look like", errors[0].message)
 
-    def test_truncated_image_rejected(self):
-        """A .jpg with only the SOI marker (no EOI) is still accepted —
-        the signature check only verifies the header, not the trailer."""
-        self._make_file("trunc.jpg", b"\xff\xd8", binary=True)
-        _, attachments, errors = parse_at_references("@trunc.jpg", self.tmpdir)
+    def test_mislabelled_image_uses_detected_type(self):
+        """A JPEG saved as .png is still an image: the bytes decide the type."""
+        self._make_file("shot.png", b"\xff\xd8\xff\xe0" + b"\x00" * 12, binary=True)
+        _, attachments, errors = parse_at_references("@shot.png", self.tmpdir)
+        self.assertEqual(errors, [])
+        self.assertEqual(attachments[0].part.media_type, "image/jpeg")
+
+    def test_unrecognised_extensionless_content_error_has_no_empty_extension(self):
+        from python_agent_harness.io.attachments import load_image
+
+        path = self._make_file("changed", b"no longer an image", binary=True)
+        result = load_image(path, media_type="image/png")  # type sniffed earlier
+        self.assertEqual(result.message, "file does not look like a image/png image")
+
+    def test_session_save_never_writes_a_data_url(self):
+        from python_agent_harness.session.session import Session
+
+        url = "data:image/png;base64," + "A" * 64
+        msg = Message(role="user", content=[TextPart(text="look"), ImagePart(url=url)])
+        dummy = type("Dummy", (), {"_conversation_text": Session._conversation_text})()
+        text = dummy._conversation_text([msg])
+        self.assertIn("[1 image attachment(s) — not available in restored session]", text)
+        self.assertNotIn("base64", text)
+        """An extensionless screenshot is attached as an image, not as
+        text (which would put binary garbage in the prompt)."""
+        import base64
+
+        png = base64.b64decode(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+        )
+        self._make_file("shot", png, binary=True)
+        _, attachments, errors = parse_at_references("@shot", self.tmpdir)
         self.assertEqual(errors, [])
         self.assertEqual(len(attachments), 1)
+        self.assertIsInstance(attachments[0].part, ImagePart)
+
+    def test_extensionless_text_file_attached_as_text(self):
+        self._make_file("notes", b"plain text", binary=True)
+        _, attachments, errors = parse_at_references("@notes", self.tmpdir)
+        self.assertEqual(errors, [])
+        self.assertIsInstance(attachments[0].part, TextPart)
+
+    def test_empty_image_error_names_the_display_path(self):
+        """The error names the path the user typed, not the resolved one."""
+        self._make_file("empty.png", b"", binary=True)
+        _, _, errors = parse_at_references("@empty.png", self.tmpdir)
+        self.assertEqual(errors[0].path, "empty.png")
+        self.assertIn("image file is empty: empty.png", errors[0].message)
+
+    def test_truncated_image_rejected(self):
+        """A .jpg holding only the SOI marker is rejected: a JPEG header is
+        SOI followed by another marker (FF D8 FF)."""
+        self._make_file("trunc.jpg", b"\xff\xd8", binary=True)
+        _, attachments, errors = parse_at_references("@trunc.jpg", self.tmpdir)
+        self.assertEqual(attachments, [])
+        self.assertEqual(len(errors), 1)
+
+    def test_jpeg_header_only_accepted(self):
+        """Only the header is checked, not the trailer (EOI)."""
+        self._make_file("head.jpg", b"\xff\xd8\xff\xe0", binary=True)
+        _, attachments, errors = parse_at_references("@head.jpg", self.tmpdir)
+        self.assertEqual(errors, [])
+        self.assertEqual(len(attachments), 1)
+
+    def test_riff_non_webp_rejected(self):
+        """WebP needs RIFF at 0 AND WEBP at 8: a WAV renamed .webp, or an
+        extensionless WAV, must not become an image."""
+        wav = b"RIFF\x24\x00\x00\x00WAVEfmt " + b"\x00" * 24
+        self._make_file("fake.webp", wav, binary=True)
+        self._make_file("sound", wav, binary=True)
+        _, attachments, errors = parse_at_references("@fake.webp", self.tmpdir)
+        self.assertEqual(attachments, [])
+        self.assertIn("does not look like a image/webp image", errors[0].message)
+        _, attachments, _ = parse_at_references("@sound", self.tmpdir)
+        self.assertFalse(any(isinstance(a.part, ImagePart) for a in attachments))
+
+    def test_real_webp_accepted(self):
+        self._make_file("ok.webp", b"RIFF\x24\x00\x00\x00WEBPVP8 " + b"\x00" * 24, binary=True)
+        _, attachments, errors = parse_at_references("@ok.webp", self.tmpdir)
+        self.assertEqual(errors, [])
+        self.assertEqual(attachments[0].part.media_type, "image/webp")
+
+    def test_sniff_image_type(self):
+        from python_agent_harness.io.attachments import sniff_image_type
+
+        self.assertEqual(sniff_image_type(b"\x89PNG\r\n\x1a\n...."), "image/png")
+        self.assertEqual(sniff_image_type(b"\xff\xd8\xff\xdb"), "image/jpeg")
+        self.assertEqual(sniff_image_type(b"GIF87a"), "image/gif")
+        self.assertEqual(sniff_image_type(b"GIF89a"), "image/gif")
+        self.assertEqual(sniff_image_type(b"RIFF\x00\x00\x00\x00WEBPVP8 "), "image/webp")
+        for data in (
+            b"RIFF\x00\x00\x00\x00WAVEfmt ",
+            b"RIFF\x00\x00\x00\x00AVI ",
+            b"\xff\xd8",
+            b"",
+        ):
+            self.assertIsNone(sniff_image_type(data), data)
+
+    def test_load_image_read_is_bounded(self):
+        """The file may grow after the size check: the read stops at the limit."""
+        from python_agent_harness.io import attachments
+
+        path = self._make_file("grow.png", b"\x89PNG\r\n\x1a\n" + b"\x00" * 100, binary=True)
+        with (
+            mock.patch.object(attachments, "MAX_IMAGE_SIZE", 50),
+            mock.patch.object(attachments.os.path, "getsize", return_value=10),
+        ):
+            result = attachments.load_image(path)
+        self.assertIsInstance(result, attachments.AttachmentError)
+        self.assertIn("too large", result.message)
+
+    def test_load_image_without_bytes_holds_data_url(self):
+        from python_agent_harness.io.attachments import load_image
+
+        raw = b"\x89PNG\r\n\x1a\n" + b"\x00" * 8
+        path = self._make_file("one.png", raw, binary=True)
+        part = load_image(path, keep_bytes=False)
+        self.assertIsNone(part.data)
+        self.assertEqual(part.url, "data:image/png;base64," + base64.b64encode(raw).decode())
+        self.assertEqual(part.path, path)
 
     def test_trailing_punctuation_stripped(self):
         """Sentence-final punctuation after @path must not break the ref."""

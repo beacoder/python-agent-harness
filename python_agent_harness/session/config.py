@@ -65,9 +65,10 @@ NUDGE_MESSAGE = (
 # ---- tool media -------------------------------------------------------------
 # Budget for images returned by tools, applied per round and to the whole
 # history (oldest tool images are evicted first): every image is re-sent on
-# each request, and providers cap request size and image count.
+# each request, and providers cap request size and image count.  Each image
+# is separately capped at 20 MiB where it is loaded (MAX_IMAGE_SIZE).
 TOOL_IMAGE_MAX_COUNT = 8
-TOOL_IMAGE_MAX_BYTES = 20 * 1024 * 1024
+TOOL_IMAGE_MAX_BYTES = 100 * 1024 * 1024
 
 # ---- compaction -----------------------------------------------------------
 COMPACT_HEADER = "**[Compacted Summary]**\n\n"

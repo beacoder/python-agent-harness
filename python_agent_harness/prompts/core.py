@@ -20,7 +20,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from ..core.models import ImagePart, Message
+from ..core.models import ImagePart, Message, is_injected_media_message
 from ..session import config
 
 PROMPTS_DIR = Path(__file__).parent
@@ -572,6 +572,10 @@ def user_prompt_texts(messages: list) -> list[str]:
     for i, msg in enumerate(messages):
         if _message_role(msg) != "user":
             continue
+        # tool media (and its eviction note) is not a user request; its
+        # data-URL images must never be replayed as placeholder text
+        if isinstance(msg, Message) and is_injected_media_message(msg):
+            continue
         text = _message_text(msg)
         if not text or text in injected:
             continue
@@ -607,7 +611,7 @@ def _image_placeholder_text(msg: object) -> str:
         if isinstance(p, ImagePart):
             if p.path:
                 parts.append(f"[image was attached: {p.path}]")
-            elif p.url:
+            elif p.url and not p.url.startswith("data:"):  # a data URL is the image itself
                 parts.append(f"[image was attached: {p.url}]")
             else:
                 parts.append("[image was attached]")

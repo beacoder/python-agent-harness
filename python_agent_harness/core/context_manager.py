@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
+from ..core.models import is_injected_media_message
 from ..prompts import compact_summary, compacted_messages, user_prompt_texts
 from ..session import config
 
@@ -86,7 +87,11 @@ class ContextManager:
             return False
         loop.session.compacting = True
         try:
-            conversation = "\n\n".join(f"{m.role}: {m.text()}" for m in loop.messages if m.text())
+            conversation = "\n\n".join(
+                f"{m.role}: {m.text()}"
+                for m in loop.messages
+                if m.text() and not is_injected_media_message(m)
+            )
             summary = compact_summary(
                 loop.session.client, conversation, cancel_check=loop._is_cancelled
             )

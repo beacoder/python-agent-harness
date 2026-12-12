@@ -252,6 +252,20 @@ class Message:
         return ""
 
 
+def is_injected_media_message(m: Message) -> bool:
+    """True for the harness-injected user message carrying tool media parts.
+
+    Not a user turn: compaction, persistence, salvage and the TUI must
+    all skip it (it may also carry a text note about evicted images).
+    """
+    return (
+        m.role == "user"
+        and m.injected
+        and isinstance(m.content, list)
+        and any(not isinstance(p, (str, TextPart)) for p in m.content)
+    )
+
+
 @dataclass
 class ToolSpec:
     """A tool exposed to the model (JSON schema)."""

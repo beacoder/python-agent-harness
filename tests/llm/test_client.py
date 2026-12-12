@@ -876,6 +876,31 @@ class TestClientLogging(unittest.TestCase):
         with open(log_file, encoding="utf-8") as f:
             return f.read()
 
+    def test_logs_image_data_urls_shortened(self):
+        """Inline image data is not logged verbatim (it is re-sent on every
+        request); remote URLs and the payload itself are untouched."""
+        data_part = {
+            "type": "image_url",
+            "image_url": {"url": "data:image/png;base64," + "A" * 5000},
+        }
+        web_part = {"type": "image_url", "image_url": {"url": "https://example.com/a.png"}}
+        payload = {
+            "model": "fake",
+            "messages": [
+                {"role": "user", "content": [{"type": "text", "text": "hi"}, data_part, web_part]}
+            ],
+        }
+        with tempfile.TemporaryDirectory(prefix="pah-log-") as d:
+            text = self._logged(d, payload, Message(role="assistant", content="ok"), Usage())
+        _, body = self._parse_logs(text)
+        logged = body["messages"][0]["content"]
+        self.assertEqual(
+            logged[1]["image_url"]["url"], "data:image/png;base64,<5000 chars omitted>"
+        )
+        self.assertEqual(logged[2]["image_url"]["url"], "https://example.com/a.png")
+        self.assertNotIn("AAAA", text)
+        self.assertEqual(len(data_part["image_url"]["url"]), len("data:image/png;base64,") + 5000)
+
     def test_logs_reply_reasoning(self):
         """Reasoning is not in content, so the log records it separately."""
         with tempfile.TemporaryDirectory(prefix="pah-log-") as d:

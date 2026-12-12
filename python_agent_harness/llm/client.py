@@ -253,6 +253,30 @@ def _llm_log_path() -> Path:
     return Path(tempfile.gettempdir()) / f"python-agent-harness-{date_str}-{session_id}.json"
 
 
+def _without_image_data(msg: Any) -> Any:
+    """MSG with inline image data URLs shortened, for the interaction log.
+
+    Tool images are re-sent on every request (up to the image budget), so
+    logging their base64 verbatim would grow the log by that much per
+    request.  The payload itself is not modified.
+    """
+    content = msg.get("content") if isinstance(msg, dict) else None
+    if not isinstance(content, list):
+        return msg
+    parts: list[Any] = []
+    for p in content:
+        image_url = p.get("image_url") if isinstance(p, dict) else None
+        if not isinstance(image_url, dict):
+            parts.append(p)
+            continue
+        url = image_url.get("url")
+        if isinstance(url, str) and url.startswith("data:"):
+            head, _, data = url.partition(",")
+            p = {**p, "image_url": {**image_url, "url": f"{head},<{len(data)} chars omitted>"}}
+        parts.append(p)
+    return {**msg, "content": parts}
+
+
 def _log_llm_interaction(
     log_file: Path | None, payload: dict[str, Any], response_msg: Message, usage: Usage
 ) -> None:
@@ -260,7 +284,7 @@ def _log_llm_interaction(
     if not log_file:
         return
     try:
-        messages = list(payload.get("messages", []))
+        messages = [_without_image_data(m) for m in payload.get("messages", [])]
 
         resp: dict[str, Any] = {"role": "assistant"}
         if response_msg.reasoning:

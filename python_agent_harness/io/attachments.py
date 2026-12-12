@@ -7,6 +7,7 @@ part (``ImagePart`` for images, ``TextPart`` for text files).
 
 from __future__ import annotations
 
+import base64
 import os
 import re
 from dataclasses import dataclass
@@ -33,15 +34,18 @@ IMAGE_EXTENSIONS: dict[str, str] = {
 
 # Magic-byte signatures for the supported image types, used to reject
 # files whose extension lies about their content (a renamed .txt or a
-# truncated download).  Each entry is (offset, bytes) — the signature
-# must match at that offset.  JPEG has no single fixed signature: it
-# starts with an SOI marker (FF D8) and ends with EOI (FF D9).
-_IMAGE_SIGNATURES: dict[str, tuple[tuple[int, bytes], ...]] = {
-    "image/png": ((0, b"\x89PNG\r\n\x1a\n"),),
-    "image/jpeg": ((0, b"\xff\xd8"),),
-    "image/gif": ((0, b"GIF87a"), (0, b"GIF89a")),
-    "image/webp": ((0, b"RIFF"), (8, b"WEBP")),
+# truncated download).  Each type lists alternative signatures; a
+# signature is a tuple of (offset, bytes) checks that must ALL match
+# (WebP is RIFF at 0 *and* WEBP at 8 — RIFF alone is also WAV/AVI).
+# JPEG starts with an SOI marker (FF D8) followed by another marker (FF).
+_IMAGE_SIGNATURES: dict[str, tuple[tuple[tuple[int, bytes], ...], ...]] = {
+    "image/png": (((0, b"\x89PNG\r\n\x1a\n"),),),
+    "image/jpeg": (((0, b"\xff\xd8\xff"),),),
+    "image/gif": (((0, b"GIF87a"),), ((0, b"GIF89a"),)),
+    "image/webp": (((0, b"RIFF"), (8, b"WEBP")),),
 }
+# Bytes needed to tell every signature above apart.
+SNIFF_BYTES = 16
 
 # Text-like file extensions (read as UTF-8 text).
 TEXT_EXTENSIONS: frozenset[str] = frozenset(
@@ -170,6 +174,65 @@ class AttachmentError:
     message: str
 
 
+def load_image(
+    path: str,
+    display_path: str | None = None,
+    media_type: str | None = None,
+    *,
+    keep_bytes: bool = True,
+) -> ImagePart | AttachmentError:
+    """Load PATH as an ``ImagePart``, or return why it is not an image.
+
+    Shared by ``@file`` attachment and the Read tool, so both apply the
+    same size and magic-byte checks.  DISPLAY_PATH (default: PATH) is
+    what the message names, so a caller that resolved a relative path
+    still reports the path the user typed.  MEDIA_TYPE (default: from
+    the extension) lets a caller pass a sniffed type for an
+    extensionless image.  KEEP_BYTES false holds the image only as a
+    data URL (one copy instead of raw bytes plus their base64), for
+    callers that never need the raw bytes again.
+    """
+    shown = display_path or path
+    ext = Path(path).suffix.lower()
+    if media_type is None:
+        media_type = IMAGE_EXTENSIONS.get(ext)
+    if media_type is None:
+        return AttachmentError(shown, f"not a supported image type: {shown}")
+    try:
+        size = os.path.getsize(path)
+    except OSError as e:
+        return AttachmentError(shown, f"cannot read {shown}: {e}")
+    if size > MAX_IMAGE_SIZE:
+        return AttachmentError(
+            shown,
+            f"image too large ({size // 1024 // 1024} MB); "
+            f"max is {MAX_IMAGE_SIZE // 1024 // 1024} MB",
+        )
+    if size == 0:
+        return AttachmentError(shown, f"image file is empty: {shown}")
+    try:
+        with open(path, "rb") as f:
+            # bounded: the file may have grown since the size check
+            data = f.read(MAX_IMAGE_SIZE + 1)
+    except OSError as e:
+        return AttachmentError(shown, f"cannot read {shown}: {e}")
+    if len(data) > MAX_IMAGE_SIZE:
+        return AttachmentError(
+            shown, f"image too large; max is {MAX_IMAGE_SIZE // 1024 // 1024} MB"
+        )
+    if not _has_image_signature(data, media_type):
+        # the bytes decide: a JPEG saved as .png is still a usable image
+        sniffed = sniff_image_type(data[:SNIFF_BYTES])
+        if sniffed is None:
+            detail = f" (content does not match the {ext} extension)" if ext else ""
+            return AttachmentError(shown, f"file does not look like a {media_type} image{detail}")
+        media_type = sniffed
+    if not keep_bytes:
+        url = f"data:{media_type};base64,{base64.b64encode(data).decode('ascii')}"
+        return ImagePart(url=url, media_type=media_type, path=path)
+    return ImagePart(data=data, media_type=media_type, path=path)
+
+
 @dataclass
 class ParsedAttachment:
     """A successfully parsed file attachment."""
@@ -244,19 +307,32 @@ def parse_at_references(
     return cleaned, attachments, errors
 
 
+def sniff_image_type(data: bytes) -> str | None:
+    """The MIME type DATA's magic bytes identify, or None.
+
+    Lets a caller recognise an image whose name carries no extension
+    (a screenshot written as ``shot``), which would otherwise be read
+    as text and dump binary into the context.
+    """
+    for media_type in _IMAGE_SIGNATURES:
+        if _has_image_signature(data, media_type):
+            return media_type
+    return None
+
+
 def _has_image_signature(data: bytes, media_type: str) -> bool:
     """True when DATA's magic bytes match MEDIA_TYPE's signature.
 
-    Any of the type's signatures matching at its offset is enough
-    (e.g. GIF87a or GIF89a for image/gif).
+    Any one of the type's alternative signatures matching is enough
+    (GIF87a or GIF89a); within a signature every check must match.
     """
     signatures = _IMAGE_SIGNATURES.get(media_type)
     if not signatures:
         return True  # unknown type: no signature to check, accept
-    for offset, sig in signatures:
-        if len(data) >= offset + len(sig) and data[offset : offset + len(sig)] == sig:
-            return True
-    return False
+    return any(
+        all(data[offset : offset + len(sig)] == sig for offset, sig in checks)
+        for checks in signatures
+    )
 
 
 def _resolve_path(raw_path: str, project_dir: str) -> str:
@@ -279,25 +355,24 @@ def _validate_and_create(resolved: str, display_path: str) -> ParsedAttachment |
     basename = os.path.basename(resolved)
 
     if ext in IMAGE_EXTENSIONS:
-        size = os.path.getsize(resolved)
-        if size > MAX_IMAGE_SIZE:
-            return AttachmentError(
-                display_path,
-                f"image too large ({size // 1024 // 1024} MB); max is {MAX_IMAGE_SIZE // 1024 // 1024} MB",
-            )
-        if size == 0:
-            return AttachmentError(display_path, f"image file is empty: {display_path}")
-        media_type = IMAGE_EXTENSIONS[ext]
-        with open(resolved, "rb") as f:
-            data = f.read()
-        if not _has_image_signature(data, media_type):
-            return AttachmentError(
-                display_path,
-                f"file does not look like a {media_type} image (content does not match the .{ext.lstrip('.')} extension)",
-            )
-        return ParsedAttachment(
-            resolved, ImagePart(data=data, media_type=media_type, path=resolved)
-        )
+        part = load_image(resolved, display_path)
+        if isinstance(part, AttachmentError):
+            return part
+        return ParsedAttachment(resolved, part)
+
+    # An extensionless image would otherwise be attached as text and
+    # put binary garbage in the prompt.
+    if not ext:
+        try:
+            with open(resolved, "rb") as f:
+                sniffed = sniff_image_type(f.read(SNIFF_BYTES))
+        except OSError as e:
+            return AttachmentError(display_path, f"cannot read file: {e}")
+        if sniffed:
+            part = load_image(resolved, display_path, sniffed)
+            if isinstance(part, AttachmentError):
+                return part
+            return ParsedAttachment(resolved, part)
 
     if ext in TEXT_EXTENSIONS or basename in TEXT_BASENAMES or not ext:
         size = os.path.getsize(resolved)

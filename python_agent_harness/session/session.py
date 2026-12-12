@@ -935,7 +935,8 @@ class Session:
                         for p in m.content
                         if isinstance(p, ImagePart)
                         for loc in (p.path or p.url,)
-                        if loc
+                        # a data URL is the image itself, not a source to record
+                        if loc and not loc.startswith("data:")
                     ]
                     body = f"{image_placeholder(image_count, sources)}\n{body}"
             if m.role == "assistant" and m.tool_calls:
