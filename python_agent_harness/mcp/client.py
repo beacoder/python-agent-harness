@@ -20,7 +20,9 @@ from __future__ import annotations
 
 import contextlib
 import os
-from typing import Any, cast
+import sys
+import threading
+from typing import IO, Any, cast
 
 try:
     import httpx2  # shipped as part of the mcp SDK
@@ -52,6 +54,94 @@ def _require_sdk() -> None:
         )
 
 
+class _StderrTee:
+    """Mirrors a stdio server's stderr and keeps its tail.
+
+    The SDK hands ``errlog`` to ``subprocess`` as the child's stderr
+    handle, so it needs a real fd (``StringIO`` has no ``fileno``).
+    Draining is mandatory: an unread pipe blocks the server.  The tail is
+    the only record of *why* a server died — the SDK reports just
+    "Connection closed", and the terminal copy is painted over by the TUI.
+    """
+
+    LIMIT = 4096  # bounded so a chatty server cannot grow memory
+
+    def __init__(self, mirror: IO[str] | None = None) -> None:
+        self._mirror = mirror
+        self._tail = ""
+        self._lock = threading.Lock()
+        self._read_fd, self._write_fd = os.pipe()
+        self._thread = threading.Thread(target=self._drain, daemon=True, name="mcp-stderr")
+        self._thread.start()
+
+    def fileno(self) -> int:
+        """The write end — what ``subprocess`` duplicates for the child."""
+        return self._write_fd
+
+    def write(self, text: str) -> int:
+        """Unused by the SDK, which only needs ``fileno``; kept for duck typing."""
+        with contextlib.suppress(OSError):  # a closed pipe is not a crash
+            os.write(self._write_fd, text.encode("utf-8", "replace"))
+        return len(text)
+
+    def flush(self) -> None:
+        """Nothing is buffered on this side."""
+
+    def _drain(self) -> None:
+        while True:
+            try:
+                chunk = os.read(self._read_fd, 4096)
+            except OSError:  # fd closed under us during teardown
+                return
+            if not chunk:
+                return  # EOF: every writer is gone
+            text = chunk.decode("utf-8", "replace")
+            with self._lock:
+                self._tail = (self._tail + text)[-self.LIMIT :]
+            if self._mirror is not None:
+                with contextlib.suppress(Exception):  # a dead console is not an error
+                    self._mirror.write(text)
+                    self._mirror.flush()
+
+    def release(self) -> None:
+        """Drop our write end so EOF can reach the drain thread."""
+        fd, self._write_fd = self._write_fd, -1
+        if fd >= 0:
+            with contextlib.suppress(OSError):
+                os.close(fd)
+
+    def tail(self, limit: int = 300) -> str:
+        """The last ``limit`` characters of stderr, squeezed onto one line."""
+        if self._thread.is_alive():
+            # a dead child closes the pipe, so EOF (and its final line) lands
+            # almost at once; bounded so a live server cannot stall the caller
+            self._thread.join(timeout=0.5)
+        with self._lock:
+            text = self._tail
+        squeezed = " ".join(text.replace("\r\n", "\n").replace("\r", "\n").split())
+        return squeezed[-limit:]
+
+    def close(self) -> None:
+        """Release both ends and stop the thread (idempotent, never raises).
+
+        Order matters.  Drop the write end first so EOF can reach the drain
+        thread and it can consume the final bytes, then join.  The read fd is
+        closed only once the thread has exited: closing it under a blocked
+        ``os.read`` frees the descriptor while the syscall still holds it, and
+        a surviving writer (a grandchild that outlived teardown) can keep the
+        thread blocked indefinitely.  In that rare case the fd is left to the
+        daemon thread rather than risk a reused descriptor.
+        """
+        self.release()
+        if self._thread.is_alive():
+            self._thread.join(timeout=1.0)
+        if not self._thread.is_alive():
+            fd, self._read_fd = self._read_fd, -1
+            if fd >= 0:
+                with contextlib.suppress(OSError):
+                    os.close(fd)
+
+
 class MCPClient:
     """One connection to one MCP server; hides the official SDK.
 
@@ -72,6 +162,7 @@ class MCPClient:
         self.config: MCPServerConfig = config
         self._client: Any = None
         self._http_client: Any = None
+        self._errlog: _StderrTee | None = None
 
     async def __aenter__(self) -> MCPClient:
         await self.connect()
@@ -93,7 +184,15 @@ class MCPClient:
             env = None
             if cfg.env:
                 env = {name: os.environ[name] for name in cfg.env if name in os.environ}
-            return stdio_client(StdioServerParameters(command=cfg.command, args=cfg.args, env=env))
+            # sys.stderr is resolved per connect: the TUI may have swapped it
+            if self._errlog is not None:
+                self._errlog.close()  # reconnect: retire the previous sink
+            self._errlog = _StderrTee(sys.stderr)
+            # cast: the SDK only ever passes errlog to subprocess (needs fileno)
+            return stdio_client(
+                StdioServerParameters(command=cfg.command, args=cfg.args, env=env),
+                errlog=cast("Any", self._errlog),
+            )
         # url is validated non-None by MCPServerConfig.validate for the
         # HTTP transports
         assert cfg.url is not None
@@ -113,11 +212,17 @@ class MCPClient:
     async def connect(self) -> None:
         """Establish the connection (spawn process / open HTTP session)."""
         _require_sdk()
-        self._client = Client(
-            server=self._transport(),
-            read_timeout_seconds=self.config.timeout,
-        )
-        await self._client.__aenter__()
+        try:
+            self._client = Client(
+                server=self._transport(),
+                read_timeout_seconds=self.config.timeout,
+            )
+            await self._client.__aenter__()
+        finally:
+            # the child holds its own duplicate now, handshake or not; keeping
+            # ours would stop EOF from ever reaching the drain thread
+            if self._errlog is not None:
+                self._errlog.release()
 
     async def close(self) -> None:
         """Tear down the connection (best effort, never raises)."""
@@ -129,6 +234,17 @@ class MCPClient:
         if http_client is not None:
             with contextlib.suppress(Exception):  # teardown noise is not an error
                 await http_client.aclose()
+        if self._errlog is not None:
+            # kept, not cleared: stderr_tail() still answers after teardown
+            self._errlog.close()
+
+    def stderr_tail(self, limit: int = 300) -> str:
+        """The server's captured stderr — the only clue to why it died.
+
+        Keeps the LAST ``limit`` characters: the fatal line is at the end
+        of a traceback, and the result is spliced into a one-line banner.
+        """
+        return self._errlog.tail(limit) if self._errlog is not None else ""
 
     async def list_tools(self) -> list[dict[str, Any]]:
         """tools/list — the server's tool descriptors as plain dicts."""

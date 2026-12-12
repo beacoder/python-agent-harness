@@ -7,13 +7,21 @@ newline-delimited JSON-RPC, supporting the legacy `initialize`
 handshake, the modern `server/discover` probe (answered with
 method-not-found so the client falls back to initialize), `tools/list`
 and `tools/call` for a few fake tools.
+
+`--die-on=<method>` makes the server print a diagnostic to stderr and
+exit with status 3 when METHOD arrives — the field failure where the
+handshake succeeds but the process dies before `tools/list`.
 """
 
 import json
+import os
 import sys
 import threading
 
 _write_lock = threading.Lock()
+
+# method name -> the process is killed instead of answering (see _reply)
+_die_on: str | None = None
 
 
 def _respond(msg: dict) -> None:
@@ -58,6 +66,13 @@ def _reply(msg: dict) -> dict | None:
     rid = msg.get("id")
     if rid is None:
         return None  # notification: no reply expected
+    if _die_on is not None and method == _die_on:
+        # what a crashing npx-launched server does: a diagnostic, then exit
+        sys.stderr.write("FATAL: chrome could not be launched (profile locked)\n")
+        sys.stderr.flush()
+        # os._exit: replies run on a worker thread, where sys.exit would only
+        # end that thread and leave the server alive
+        os._exit(3)
     params = msg.get("params") or {}
     if method == "initialize":
         return {
@@ -114,6 +129,10 @@ def _reply(msg: dict) -> dict | None:
 
 
 def main() -> int:
+    global _die_on
+    for arg in sys.argv[1:]:
+        if arg.startswith("--die-on="):
+            _die_on = arg.split("=", 1)[1]
     for line in sys.stdin:
         line = line.strip()
         if not line:

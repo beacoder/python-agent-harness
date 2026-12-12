@@ -566,8 +566,9 @@ class Session:
         per turn) and the resulting tools are ordinary registry tools
         from then on.  Failures are per-server and non-fatal — the
         session keeps working with the servers that did connect.  The
-        returned ``[(server, error)]`` list is also stored in
-        ``self.mcp_errors`` and logged.
+        returned ``[(server, error)]`` list covers BOTH connect and
+        tool-discovery failures (so they reach the startup banner); it
+        is also stored in ``self.mcp_errors`` and logged.
         """
         if not self.mcp_manager.config.servers:
             return []
@@ -584,7 +585,7 @@ class Session:
                 f"{len(self.mcp_manager.connected)} server(s)"
             )
         self.notify("mcp")
-        return failures
+        return self.mcp_errors
 
     # ------------------------------------------------------------------
     # ToolContext-facing API

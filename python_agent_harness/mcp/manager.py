@@ -33,6 +33,65 @@ from typing import Any
 from .client import MCPClient, MCPUnavailableError
 from .config import MCPConfig
 
+# Teardown gets its own hard ceiling, independent of the per-server request
+# timeout.  The SDK's own shutdown escalates TERM -> KILL with bounded waits
+# (a few seconds), so this only fires if the SDK itself wedges; without it an
+# unbounded ``close()`` on the *startup* path — ``_discover_one`` disconnects a
+# broken server there — could hang the whole session.  A configured request
+# timeout is honoured only when it is larger.
+TEARDOWN_TIMEOUT = 15.0
+
+
+def describe_error(exc: BaseException) -> str:
+    """Flatten EXC to its distinct leaf messages, on one line.
+
+    The SDK runs transports in anyio task groups, so callers usually
+    catch an ``ExceptionGroup`` whose ``str()`` is "unhandled errors in a
+    TaskGroup (1 sub-exception)" — naming neither server nor cause.
+    Leaves are de-duplicated: a stdio teardown reports one error per pipe.
+    """
+    messages: list[str] = []
+
+    def walk(e: BaseException) -> None:
+        if isinstance(e, BaseExceptionGroup):
+            for sub in e.exceptions:
+                walk(sub)
+            return
+        text = str(e).strip() or type(e).__name__
+        if text not in messages:
+            messages.append(text)
+
+    walk(exc)
+    return "; ".join(messages) if messages else type(exc).__name__
+
+
+def failure_message(label: str, exc: BaseException, client: MCPClient | None) -> str:
+    """``label`` + the error + the server's own stderr, when it wrote any.
+
+    "Connection closed" is all the SDK reports for a server that died
+    mid-session; the reason only ever appears on that process's stderr.
+    ``stderr_tail`` is best-effort: a surrogate or half-torn-down client must
+    not turn a handled per-server failure into an uncaught exception.
+    """
+    message = f"{label}: {describe_error(exc)}"
+    tail = ""
+    if client is not None:
+        with contextlib.suppress(Exception):  # diagnostics are best-effort
+            tail = client.stderr_tail()
+    return f"{message} [server stderr: {tail}]" if tail else message
+
+
+def _prefer_diagnostic(previous: str | None, latest: str) -> str:
+    """Keep a message that carries server stderr over one that does not.
+
+    The first spawn is often the one that logs the real cause (``npx`` failing
+    to launch); a later respawn can die before writing anything, so blindly
+    taking the most recent message can discard the only clue.
+    """
+    if previous is not None and "[server stderr:" in previous and "[server stderr:" not in latest:
+        return previous
+    return latest
+
 
 class MCPCallCancelled(Exception):
     """Raised when an in-flight MCP call is cancelled (Ctrl-C).
@@ -190,7 +249,7 @@ class MCPManager:
         except MCPUnavailableError as e:
             error = str(e)
         except Exception as e:  # noqa: BLE001 - per-server failure, never fatal
-            error = f"MCP server {name!r} failed to connect: {e}"
+            error = failure_message(f"MCP server {name!r} failed to connect", e, client)
         else:
             self._clients[name] = client
             return None
@@ -203,12 +262,21 @@ class MCPManager:
         return error
 
     def disconnect(self, name: str) -> None:
-        """Disconnect one server and drop its discovered tools."""
+        """Disconnect one server and drop its discovered tools.
+
+        Teardown is bounded by ``TEARDOWN_TIMEOUT`` (or the server's own
+        request timeout when that is larger).  ``_discover_one`` calls this on
+        the startup path, where an unbounded SDK shutdown would hang session
+        start.
+        """
         client = self._clients.pop(name, None)
         if client is None:
             return
+        server_config = self.config.servers.get(name)
+        configured = server_config.timeout if server_config is not None else None
+        timeout = max(configured or 0.0, TEARDOWN_TIMEOUT)
         with contextlib.suppress(Exception):  # teardown noise
-            self._call(client.close())
+            self._call(client.close(), timeout=timeout)
         self._discovered.discard(name)
         for key in [k for k in self._tools if k.startswith(name + "__")]:
             del self._tools[key]
@@ -233,19 +301,27 @@ class MCPManager:
         the server (``disconnect`` + ``connect_all``).  Returns the
         specs discovered by THIS call (newly discovered only), so a
         caller can register exactly what changed.
+
+        A server is marked discovered only after a successful
+        ``list_tools``; a failed server is disconnected (never left
+        connected-but-broken) and attempted again on the next
+        ``connect_all`` + ``discover_tools`` cycle — exactly what
+        ``Session.connect_mcp`` does — rather than cached as permanently
+        broken.  Within one call, a failure that killed the transport is
+        retried once on a fresh spawn; a timeout is reported straight away,
+        because reconnecting a live-but-wedged server cannot help and would
+        just burn a second full timeout on the startup path.
         """
         specs: list[MCPToolSpec] = []
-        for name, client in self._clients.items():
+        for name in list(self._clients):
             if name in self._discovered:
                 continue
-            self._discovered.add(name)
-            try:
-                raw_tools = self._call(
-                    client.list_tools(), timeout=self.config.servers[name].timeout
-                )
-            except Exception as e:  # noqa: BLE001 - per-server failure, never fatal
-                self.errors.append((name, f"MCP server {name!r} tool discovery failed: {e}"))
+            raw_tools = self._discover_one(name)
+            if raw_tools is None:
                 continue
+            self._discovered.add(name)
+            # recovered: drop this server's earlier failure notes
+            self.errors = [(s, e) for s, e in self.errors if s != name]
             for t in raw_tools:
                 spec = MCPToolSpec(
                     server=name,
@@ -256,6 +332,41 @@ class MCPManager:
                 self._tools[f"{name}__{t['name']}"] = spec
                 specs.append(spec)
         return specs
+
+    def _discover_one(self, name: str) -> list[dict[str, Any]] | None:
+        """list_tools for NAME, retrying once on a fresh connection.
+
+        A dead transport answers every retry with "Connection closed", so
+        the failed client is discarded rather than reused.  A timeout is NOT
+        retried: the server is alive but not answering ``tools/list``, so a
+        respawn would only cost a second full timeout.  Records at most one
+        error, preferring the attempt that captured stderr, and leaves the
+        server disconnected on failure.
+        """
+        error: str | None = None
+        for _ in range(2):
+            client = self._clients.get(name)
+            if client is None:
+                connect_error = self._connect_one(name)
+                if connect_error is not None:
+                    error = _prefer_diagnostic(error, connect_error)
+                    break
+                client = self._clients[name]
+            try:
+                return self._call(client.list_tools(), timeout=self.config.servers[name].timeout)
+            except Exception as e:  # noqa: BLE001 - per-server failure, never fatal
+                error = _prefer_diagnostic(
+                    error,
+                    failure_message(f"MCP server {name!r} tool discovery failed", e, client),
+                )
+                # not trustworthy after a failed call: drop it so the retry
+                # spawns a fresh server process
+                self.disconnect(name)
+                if isinstance(e, TimeoutError):
+                    break  # alive but unresponsive: a respawn cannot help
+        if error is not None:
+            self.errors.append((name, error))
+        return None
 
     def tool_specs(self) -> list[MCPToolSpec]:
         """All discovered specs, for building harness tools."""

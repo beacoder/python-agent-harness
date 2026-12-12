@@ -10,6 +10,7 @@ official SDK are skipped when the ``mcp`` extra is not installed.
 from __future__ import annotations
 
 import base64
+import io
 import json
 import os
 import sys
@@ -22,9 +23,16 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))  # repo root
 
-from python_agent_harness.mcp.client import MCPUnavailableError
+from python_agent_harness.mcp.client import MCPUnavailableError, _StderrTee
 from python_agent_harness.mcp.config import MCPConfig, MCPServerConfig
-from python_agent_harness.mcp.manager import MCPManager, MCPToolSpec
+from python_agent_harness.mcp.manager import (
+    TEARDOWN_TIMEOUT,
+    MCPManager,
+    MCPToolSpec,
+    _prefer_diagnostic,
+    describe_error,
+    failure_message,
+)
 from python_agent_harness.session import config
 from python_agent_harness.session.session import Session
 from python_agent_harness.tools.base import PendingToolResult, ToolResult
@@ -844,17 +852,20 @@ class TestMCPManagerIntegration(unittest.TestCase):
             MCPClient(MCPServerConfig(name="s", transport="bogus"))._transport()
 
     def test_discovery_failure_recorded(self):
-        """A server that connects but fails tools/list is reported, and
-        the session keeps working with the other servers."""
+        """A server that connects but persistently fails tools/list is
+        reported and left disconnected (recoverable by a later
+        connect_all), never connected-but-broken."""
         self.manager.connect_all()
-        with mock.patch.object(
-            self.manager._clients["demo"], "list_tools", side_effect=RuntimeError("boom")
+        with mock.patch(
+            f"{MCPManager.__module__}.MCPClient.list_tools",
+            side_effect=RuntimeError("boom"),
         ):
             specs = self.manager.discover_tools()
         self.assertEqual(specs, [])
         self.assertTrue(
             any("discovery failed" in err for _, err in self.manager.errors), self.manager.errors
         )
+        self.assertEqual(self.manager.connected, [])
 
     def test_call_timeout_raises(self):
         """A server that never answers must raise TimeoutError within
@@ -902,6 +913,9 @@ class TestConnectFailureCleanup(unittest.TestCase):
             async def close(self):
                 closed.append(True)
 
+            def stderr_tail(self, limit=600):
+                return ""
+
         manager = MCPManager(
             MCPConfig(servers={"ghost": MCPServerConfig(name="ghost", command="true", timeout=5)})
         )
@@ -914,6 +928,40 @@ class TestConnectFailureCleanup(unittest.TestCase):
             self.assertEqual(len(closed), 1)
         finally:
             manager.close_all()
+
+
+class TestDisconnectIsBounded(unittest.TestCase):
+    """disconnect() runs on the startup path (failed discovery), so its close
+    must be time-bounded even when the server config sets no timeout."""
+
+    class _Closable:
+        async def close(self) -> None:
+            pass
+
+    def _observed_timeout(self, configured):
+        manager = MCPManager(
+            MCPConfig(servers={"d": MCPServerConfig(name="d", command="true", timeout=configured)})
+        )
+        manager._clients["d"] = self._Closable()
+        seen: dict[str, float | None] = {}
+
+        def fake_call(coro, timeout=None, cancel_check=None):
+            seen["timeout"] = timeout
+            coro.close()  # never awaited here; silence the warning
+            return None
+
+        with mock.patch.object(manager, "_call", side_effect=fake_call):
+            manager.disconnect("d")
+        return seen["timeout"]
+
+    def test_unset_config_timeout_falls_back_to_the_ceiling(self):
+        self.assertEqual(self._observed_timeout(None), TEARDOWN_TIMEOUT)
+
+    def test_small_configured_timeout_is_raised_to_the_ceiling(self):
+        self.assertEqual(self._observed_timeout(2), TEARDOWN_TIMEOUT)
+
+    def test_large_configured_timeout_is_honoured(self):
+        self.assertEqual(self._observed_timeout(60), 60)
 
 
 class TestMCPCallCancel(unittest.TestCase):
@@ -969,6 +1017,320 @@ class TestMCPCallCancel(unittest.TestCase):
         finally:
             gate.set()
             manager.close_all()
+
+
+class TestDescribeError(unittest.TestCase):
+    """Failure text must name a cause, not the task-group wrapper."""
+
+    def test_plain_exception_is_its_message(self):
+        self.assertEqual(describe_error(RuntimeError("boom")), "boom")
+
+    def test_exception_group_unwraps_to_leaves(self):
+        group = ExceptionGroup("wrapped", [FileNotFoundError("no such file")])
+        self.assertEqual(describe_error(group), "no such file")
+
+    def test_nested_groups_and_duplicate_leaves(self):
+        leaf = ConnectionResetError("reset")
+        group = ExceptionGroup(
+            "outer",
+            [
+                ExceptionGroup("inner", [leaf]),
+                ExceptionGroup("inner2", [ConnectionResetError("reset")]),
+            ],
+        )
+        self.assertEqual(describe_error(group), "reset")
+
+    def test_empty_message_falls_back_to_type_name(self):
+        self.assertEqual(describe_error(RuntimeError()), "RuntimeError")
+
+
+class TestFailureMessage(unittest.TestCase):
+    """A bare "Connection closed" tells the user nothing actionable."""
+
+    class _Client:
+        def __init__(self, tail: str) -> None:
+            self._tail = tail
+
+        def stderr_tail(self, limit: int = 600) -> str:
+            return self._tail[:limit]
+
+    def test_stderr_tail_is_spliced_in(self):
+        message = failure_message(
+            "MCP server 'chrome' tool discovery failed",
+            RuntimeError("Connection closed"),
+            self._Client("FATAL: chrome could not be launched"),
+        )
+        self.assertEqual(
+            message,
+            "MCP server 'chrome' tool discovery failed: Connection closed"
+            " [server stderr: FATAL: chrome could not be launched]",
+        )
+
+    def test_no_stderr_leaves_the_message_untouched(self):
+        message = failure_message("boom", RuntimeError("x"), self._Client(""))
+        self.assertEqual(message, "boom: x")
+
+    def test_missing_client_is_tolerated(self):
+        self.assertEqual(failure_message("boom", RuntimeError("x"), None), "boom: x")
+
+    def test_raising_stderr_tail_does_not_mask_the_error(self):
+        class Boom:
+            def stderr_tail(self, limit: int = 600) -> str:
+                raise RuntimeError("tail failed")
+
+        self.assertEqual(failure_message("boom", RuntimeError("x"), Boom()), "boom: x")
+
+
+class TestPreferDiagnostic(unittest.TestCase):
+    """A later respawn can die before logging; never lose an earlier tail."""
+
+    def test_keeps_earlier_message_when_it_has_stderr(self):
+        self.assertEqual(
+            _prefer_diagnostic("boom [server stderr: reason]", "boom2"),
+            "boom [server stderr: reason]",
+        )
+
+    def test_latest_wins_when_it_carries_stderr(self):
+        self.assertEqual(
+            _prefer_diagnostic("boom", "boom2 [server stderr: reason]"),
+            "boom2 [server stderr: reason]",
+        )
+
+    def test_latest_wins_when_both_or_neither_have_stderr(self):
+        self.assertEqual(_prefer_diagnostic(None, "x"), "x")
+        self.assertEqual(
+            _prefer_diagnostic("a [server stderr: 1]", "b [server stderr: 2]"),
+            "b [server stderr: 2]",
+        )
+
+
+class TestStderrTee(unittest.TestCase):
+    """The sink behind ``stderr_tail``: a real fd, drained, bounded."""
+
+    def test_captures_child_writes_and_mirrors_them(self):
+        mirror = io.StringIO()
+        tee = _StderrTee(mirror)
+        try:
+            os.write(tee.fileno(), b"hello\nworld\n")
+            self.assertEqual(tee.tail(), "hello world")
+            self.assertIn("hello", mirror.getvalue())
+        finally:
+            tee.close()
+
+    def test_tail_is_capped_and_squeezed(self):
+        tee = _StderrTee(None)
+        try:
+            os.write(tee.fileno(), b"a\r\nb\r\n" + b"x" * 100)
+            self.assertTrue(tee.tail().startswith("a b "))
+            self.assertLessEqual(len(tee.tail(limit=10)), 10)
+        finally:
+            tee.close()
+
+    def test_write_and_close_are_idempotent(self):
+        tee = _StderrTee(None)
+        self.assertEqual(tee.write("direct\n"), 7)
+        self.assertEqual(tee.tail(), "direct")
+        tee.close()
+        tee.close()  # second close must not touch a possibly-reused fd
+        self.assertEqual(tee.tail(), "direct")
+
+    def test_a_dead_mirror_never_raises(self):
+        class Closed:
+            def write(self, text: str) -> None:
+                raise ValueError("I/O operation on closed file")
+
+            def flush(self) -> None:
+                raise ValueError("I/O operation on closed file")
+
+        tee = _StderrTee(Closed())
+        try:
+            os.write(tee.fileno(), b"still captured\n")
+            self.assertEqual(tee.tail(), "still captured")
+        finally:
+            tee.close()
+
+    def test_close_leaves_the_read_end_to_a_surviving_writer(self):
+        """A writer that outlives teardown (a grandchild) keeps the drain
+        thread blocked; close() must not yank the fd out from under it."""
+        tee = _StderrTee(None)
+        keepalive = os.dup(tee.fileno())  # stands in for the child's pipe end
+        try:
+            os.write(keepalive, b"late\n")
+            tee.close()  # no EOF yet: read end must stay open
+            self.assertEqual(tee.tail(), "late")
+        finally:
+            os.close(keepalive)
+            tee.close()  # EOF now possible: the drain exits and the fd closes
+        self.assertEqual(tee.tail(), "late")
+
+
+@unittest.skipUnless(HAS_MCP_SDK, "requires the optional `mcp` extra")
+class TestDiscoveryFailureDiagnostics(unittest.TestCase):
+    """A server that dies during tools/list must not reduce to
+    "Connection closed" — the banner names the cause."""
+
+    def test_discovery_failure_reports_server_stderr(self):
+        manager = MCPManager(demo_config(args=[str(FAKE_SERVER), "--die-on=tools/list"]))
+        try:
+            self.assertEqual(manager.connect_all(), [])
+            self.assertEqual(manager.discover_tools(), [])
+            self.assertEqual(manager.connected, [])
+            self.assertTrue(manager.errors)
+            for _, error in manager.errors:
+                self.assertIn("tool discovery failed", error)
+                self.assertIn(
+                    "FATAL: chrome could not be launched", error
+                )  # the reason, not just "Connection closed"
+        finally:
+            manager.close_all()
+
+    def test_healthy_server_reports_no_stderr(self):
+        manager = MCPManager(demo_config())
+        try:
+            manager.connect_all()
+            self.assertEqual(len(manager.discover_tools()), 4)  # echo/fail/rich/hang
+            self.assertEqual(manager._clients["demo"].stderr_tail(), "")
+        finally:
+            manager.close_all()
+
+
+@unittest.skipUnless(HAS_MCP_SDK, "requires the optional `mcp` extra")
+class TestDiscoveryRetry(unittest.TestCase):
+    """A failed list_tools is not sticky: drop the connection, retry once
+    on a fresh spawn, and leave a twice-failing server disconnected."""
+
+    class _FlakyClient:
+        """MCPClient double whose first-ever list_tools fails (broken
+        first process; a fresh spawn answers)."""
+
+        instances: list[TestDiscoveryRetry._FlakyClient] = []
+        calls = 0
+
+        def __init__(self, config: MCPServerConfig) -> None:
+            self.instances.append(self)
+
+        async def connect(self) -> None:
+            pass
+
+        async def close(self) -> None:
+            pass
+
+        async def list_tools(self) -> list[dict[str, Any]]:
+            # class-level: self.calls += 1 would shadow it per instance
+            TestDiscoveryRetry._FlakyClient.calls += 1
+            if TestDiscoveryRetry._FlakyClient.calls == 1:
+                raise RuntimeError("tools/list boom")
+            return [{"name": "echo", "description": "", "input_schema": {"type": "object"}}]
+
+        async def call_tool(self, tool: str, arguments: dict[str, Any]) -> dict[str, Any]:
+            return {"content": [{"type": "text", "text": "ok"}]}
+
+        def stderr_tail(self, limit: int = 600) -> str:
+            return ""
+
+    class _AlwaysDeadClient:
+        """MCPClient double that connects but never answers list_tools."""
+
+        def __init__(self, config: MCPServerConfig) -> None:
+            pass
+
+        async def connect(self) -> None:
+            pass
+
+        async def close(self) -> None:
+            pass
+
+        async def list_tools(self) -> list[dict[str, Any]]:
+            raise RuntimeError("Connection closed")
+
+        async def call_tool(self, tool: str, arguments: dict[str, Any]) -> dict[str, Any]:
+            raise RuntimeError("Connection closed")
+
+        def stderr_tail(self, limit: int = 600) -> str:
+            return "the server exploded"
+
+    class _TimeoutClient:
+        """MCPClient double that is alive but never answers list_tools."""
+
+        instances: list[TestDiscoveryRetry._TimeoutClient] = []
+
+        def __init__(self, config: MCPServerConfig) -> None:
+            self.instances.append(self)
+
+        async def connect(self) -> None:
+            pass
+
+        async def close(self) -> None:
+            pass
+
+        async def list_tools(self) -> list[dict[str, Any]]:
+            raise TimeoutError("MCP call timed out after 1s")
+
+        async def call_tool(self, tool: str, arguments: dict[str, Any]) -> dict[str, Any]:
+            raise TimeoutError("MCP call timed out after 1s")
+
+        def stderr_tail(self, limit: int = 600) -> str:
+            return ""
+
+    def tearDown(self) -> None:
+        self._FlakyClient.instances.clear()
+        self._FlakyClient.calls = 0
+        self._TimeoutClient.instances.clear()
+
+    def _patched(self, client=_FlakyClient):
+        return mock.patch(f"{MCPManager.__module__}.MCPClient", client)
+
+    def test_manager_self_heals_transient_discovery_failure(self):
+        """A failed list_tools retries once on a fresh spawn and clears
+        the error notes on recovery."""
+        manager = MCPManager(demo_config())
+        with self._patched():
+            self.assertEqual(manager.connect_all(), [])
+            specs = manager.discover_tools()
+            self.assertEqual([s.name for s in specs], ["echo"])
+            self.assertEqual(len(self._FlakyClient.instances), 2)  # fresh spawn on retry
+            self.assertEqual(manager.connected, ["demo"])
+            self.assertEqual(manager.errors, [])
+            manager.close_all()
+
+    def test_manager_persistent_failure_leaves_server_disconnected(self):
+        """A server that fails twice is dropped, not left connected but
+        broken; a later connect_all can start clean."""
+        manager = MCPManager(demo_config())
+        with self._patched(self._AlwaysDeadClient):
+            self.assertEqual(manager.connect_all(), [])
+            self.assertEqual(manager.discover_tools(), [])
+            self.assertEqual(manager.connected, [])
+            self.assertIn("tool discovery failed", dict(manager.errors).get("demo", ""))
+            # the server's own last words travel with the failure
+            self.assertIn("the server exploded", dict(manager.errors).get("demo", ""))
+            manager.close_all()
+
+    def test_timeout_is_not_retried(self):
+        """A timeout means the server is alive but wedged, so a respawn
+        cannot help: report once and do not burn a second timeout."""
+        manager = MCPManager(demo_config())
+        with self._patched(self._TimeoutClient):
+            self.assertEqual(manager.connect_all(), [])
+            self.assertEqual(manager.discover_tools(), [])
+            self.assertEqual(len(self._TimeoutClient.instances), 1)  # no respawn
+            self.assertEqual(manager.connected, [])
+            self.assertIn("timed out", dict(manager.errors).get("demo", ""))
+            manager.close_all()
+
+    def test_session_connect_mcp_self_heals_at_startup(self):
+        """One connect_mcp call recovers from a transient discovery
+        failure and still reports nothing."""
+        session = RecordingSession()
+        session.logs = []
+        session.log_fn = session.logs.append
+        session.mcp_manager = MCPManager(demo_config())
+        with self._patched():
+            self.assertEqual(session.connect_mcp(), [], session.mcp_errors)
+            self.assertEqual(session.mcp_errors, [])
+            names = {spec.name for spec in session.registry.specs()}
+            self.assertIn("mcp__demo__echo", names)
+        session.close()
 
 
 @unittest.skipUnless(HAS_MCP_SDK, "requires the optional `mcp` extra")
