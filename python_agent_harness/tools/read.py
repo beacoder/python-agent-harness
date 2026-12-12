@@ -40,25 +40,21 @@ class Read(Tool):
 - Searching file contents across multiple files → use `Grep`
 
 **How to use `Read`:**
-- Omitting `start_line`/`end_line` reads the whole file (files over {READ_SIZE_LIMIT // 1024} KB require a line range)
-- For large files, use `start_line`/`end_line` to read specific sections
-- Recommended to read the whole file by omitting `start_line`/`end_line` when possible
-- Always read before editing - the `Edit` tool will error otherwise
-- Can read multiple files in parallel by making multiple `Read` calls
-- Image files (png/jpg/gif/webp) are returned as images, not text; line
-  ranges do not apply to them
+- Read the whole file when possible; omit `start_line` and `end_line`.
+- For large files, use `start_line` and `end_line` to read specific sections.
+- Always read a file before editing it; `Edit` requires prior reading.
+- Multiple files can be read in parallel using separate `Read` calls.
+- Image files (png/jpg/gif/webp) are returned as images, not text; line ranges do not apply.
 """
     description = (
         "Read file contents between specified line numbers `start_line` and "
         "`end_line`, with both ends included.\n\n"
         'Consider using the "Grep" tool to find the right range to read first.\n\n'
         "Reads the whole file if the line range is not provided.\n\n"
-        f"Files over {READ_SIZE_LIMIT // 1024} KB in size can only be read by "
-        "specifying a line range.\n"
+        f"Files over {READ_SIZE_LIMIT // 1024} KB require a line range.\n\n"
         "Very large line ranges are spilled to a temp file (see the 'Stored "
         "in:' path); use Read to view the full output.\n\n"
-        "Image files (png/jpg/gif/webp) are returned as images you can see, "
-        "not as text."
+        "Image files (png/jpg/gif/webp) are returned as images, not text."
     )
     parameters = {
         "type": "object",
