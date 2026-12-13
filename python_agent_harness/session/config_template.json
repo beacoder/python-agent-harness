@@ -89,11 +89,11 @@
   "mcp": {
     "_comment": "Optional MCP servers (requires: pip install -e '.[mcp]'). Each server's tools become agent tools named mcp__<server>__<tool>. Transports: stdio (spawn command+args; env is a list of variable names to pass through from this process, or an object of explicit name→value pairs for the server), streamable-http / sse (connect to url, optional headers). 'parallel: true' marks read-only servers whose tools may run concurrently; default is serial. 'timeout' bounds connects, discovery and calls (seconds).",
     "servers": {
-      "example": {
+      "chrome": {
         "_comment": "Example only — enabled: false keeps it from connecting. Set enabled: true and adjust command/args.",
         "transport": "stdio",
-        "command": "npx",
-        "args": ["-y", "@modelcontextprotocol/server-filesystem", "/tmp"],
+        "command": "cmd",
+        "args": ["/c", "npx", "-y", "chrome-devtools-mcp@latest", "--proxyServer=http://127.0.0.1:1080", "--idleTimeout=30m", "--no-performance-crux", "--no-usage-statistics"],
         "env": [],
         "parallel": false,
         "timeout": null,
