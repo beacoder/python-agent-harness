@@ -105,7 +105,8 @@
         "env": {
           "BLENDER_HOST": "localhost",
           "BLENDER_PORT": "9876"
-        }
+        },
+        "enabled": false
       }
     }
   }
