@@ -691,8 +691,8 @@ class TestLoadMCPConfig(unittest.TestCase):
         path = self.write_config(config.render_config_template("/tmp/x.json"))
         try:
             cfg = config.load_mcp_config(path)
-            self.assertIn("example", cfg.servers)
-            self.assertFalse(cfg.servers["example"].enabled)
+            self.assertIn("chrome", cfg.servers)
+            self.assertFalse(cfg.servers["chrome"].enabled)
             blender = cfg.servers["blender-mcp"]
             self.assertFalse(blender.enabled)
             self.assertEqual(blender.command, "uvx")
