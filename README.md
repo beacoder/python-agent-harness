@@ -142,14 +142,13 @@ All LLM settings live in `~/.config/python-agent-harness/config.json` (`C:\Users
   "default_agent": "personal-assistant",
   "mcp": {
     "servers": {
-      "example": {
-        "transport": "stdio",
-        "command": "npx",
-        "args": ["-y", "@modelcontextprotocol/server-filesystem", "/tmp"],
-        "env": [],
-        "parallel": false,
-        "timeout": null,
-        "enabled": false
+      "chrome": {
+        "command": "cmd",
+        "args": ["/c", "npx", "-y", "chrome-devtools-mcp@latest",
+                 "--proxyServer=http://127.0.0.1:1080",
+                 "--idleTimeout=30m",
+                 "--no-performance-crux",
+                 "--no-usage-statistics"]
       }
     }
   }
