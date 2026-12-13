@@ -328,7 +328,7 @@ class TestSpool(unittest.TestCase):
     def test_cleanup_spooled_files(self):
         big = _big_output()
         result = self.fs._spool(big, "grep")
-        m = re.search(r'file_path="([^"]+)"', result)
+        m = re.search(r'path="([^"]+)"', result)
         assert m is not None, result
         self.assertTrue(os.path.exists(m.group(1)))
         self.fs.cleanup_spooled_files()
@@ -338,7 +338,7 @@ class TestSpool(unittest.TestCase):
     def test_cleanup_skips_missing_files(self):
         big = _big_output()
         result = self.fs._spool(big, "grep")
-        m = re.search(r'file_path="([^"]+)"', result)
+        m = re.search(r'path="([^"]+)"', result)
         assert m is not None, result
         os.remove(m.group(1))
         self.fs.cleanup_spooled_files()  # must not raise
@@ -351,7 +351,7 @@ class TestSpool(unittest.TestCase):
         self.assertIn("grep results too large", result)
         self.assertIn("Stored in:", result)
         self.assertIn(f"First {self.fs.SPOOL_LINES} lines", result)
-        m = re.search(r'file_path="([^"]+)"', result)
+        m = re.search(r'path="([^"]+)"', result)
         assert m is not None, result
         self.assertTrue(os.path.isabs(m.group(1)))
         with open(m.group(1)) as f:
@@ -364,7 +364,7 @@ class TestSpool(unittest.TestCase):
         self.assertGreater(len(big), self.fs.MAX_OUTPUT)
         result = self.fs._git_glob_results(big, "/repo", "/repo", None)
         self.assertIn("glob results too large", result)
-        m = re.search(r'file_path="([^"]+)"', result)
+        m = re.search(r'path="([^"]+)"', result)
         assert m is not None, result
         with open(m.group(1)) as f:
             self.assertEqual(f.read(), big + "\n")
@@ -382,7 +382,7 @@ class TestSpool(unittest.TestCase):
             ctx, _ = make_ctx()
             result = grep_tool().run({"regex": "needle", "path": d, "context_lines": 15}, ctx)
             self.assertIn("grep results too large", result)
-            m = re.search(r'file_path="([^"]+)"', result)
+            m = re.search(r'path="([^"]+)"', result)
             assert m is not None, result
             self.assertGreater(os.path.getsize(m.group(1)), self.fs.MAX_OUTPUT)
 
@@ -472,7 +472,7 @@ class TestSpool(unittest.TestCase):
             "import python_agent_harness.tools.filesystem as fs\n"
             f"fs._spool_dir = lambda: {self.tmp.name!r}\n"
             "out = fs._spool('line\\n' * 10000, 'grep')\n"
-            'print(re.search(r\'file_path="([^"]+)"\', out).group(1))\n'
+            'print(re.search(r\'path="([^"]+)"\', out).group(1))\n'
         )
         proc = subprocess.run(
             [sys.executable, "-c", script], capture_output=True, text=True, timeout=60
@@ -564,7 +564,7 @@ class TestReadTool(unittest.TestCase):
 
     def test_full_read_small_file_returns_raw_content(self):
         p = self._write(5)
-        out = Read().run({"file_path": p}, ToolContext())
+        out = Read().run({"path": p}, ToolContext())
         self.assertIn("line00000-", out)
         self.assertIn("line00004-", out)
         self.assertNotIn("Showing lines", out)
@@ -592,7 +592,7 @@ class TestReadTool(unittest.TestCase):
         from python_agent_harness.tools.base import ToolResult
 
         p = self._write_png()
-        out = Read().run({"file_path": p}, ToolContext())
+        out = Read().run({"path": p}, ToolContext())
         self.assertIsInstance(out, ToolResult)
         self.assertIn("[image: ", out)
         self.assertIn("image/png", out)
@@ -611,23 +611,23 @@ class TestReadTool(unittest.TestCase):
         with open(p, "ab") as f:
             f.write(b"\0" * (1024 * 1024))
         self.assertGreater(os.path.getsize(p), self.fs.READ_SIZE_LIMIT)
-        out = Read().run({"file_path": p}, ToolContext())
+        out = Read().run({"path": p}, ToolContext())
         self.assertIn("[image: ", out)
 
     def test_image_read_rejects_line_range(self):
         p = self._write_png()
-        out = Read().run({"file_path": p, "start_line": 1}, ToolContext())
+        out = Read().run({"path": p, "start_line": 1}, ToolContext())
         self.assertIn("line ranges do not apply", out)
 
     def test_image_read_rejects_bad_magic_bytes(self):
         p = self._write_png(data=b"not a png at all")
-        out = Read().run({"file_path": p}, ToolContext())
+        out = Read().run({"path": p}, ToolContext())
         self.assertIn("Error", out)
         self.assertIn("does not look like", out)
 
     def test_image_read_rejects_empty_file(self):
         p = self._write_png(data=b"")
-        out = Read().run({"file_path": p}, ToolContext())
+        out = Read().run({"path": p}, ToolContext())
         self.assertIn("Error", out)
         self.assertIn("empty", out)
 
@@ -636,7 +636,7 @@ class TestReadTool(unittest.TestCase):
         from python_agent_harness.tools.base import ToolResult
 
         p = self._write_png("shot.png", b"\xff\xd8\xff\xe0" + b"\x00" * 12)
-        out = Read().run({"file_path": p}, ToolContext())
+        out = Read().run({"path": p}, ToolContext())
         self.assertIsInstance(out, ToolResult)
         self.assertIn("image/jpeg", out)
         self.assertEqual(out.parts[0].media_type, "image/jpeg")
@@ -647,10 +647,10 @@ class TestReadTool(unittest.TestCase):
         from python_agent_harness.tools.base import ToolResult
 
         wav = b"RIFF\x24\x00\x00\x00WAVEfmt " + b"\x00" * 24
-        out = Read().run({"file_path": self._write_png("fake.webp", wav)}, ToolContext())
+        out = Read().run({"path": self._write_png("fake.webp", wav)}, ToolContext())
         self.assertNotIsInstance(out, ToolResult)
         self.assertIn("does not look like", out)
-        out = Read().run({"file_path": self._write_png("sound", wav)}, ToolContext())
+        out = Read().run({"path": self._write_png("sound", wav)}, ToolContext())
         self.assertNotIsInstance(out, ToolResult)
 
     def test_oversized_extensionless_image_reported_not_read_as_text(self):
@@ -660,12 +660,12 @@ class TestReadTool(unittest.TestCase):
 
         p = self._write_png("shot")
         with mock.patch.object(attachments, "MAX_IMAGE_SIZE", 10):
-            out = Read().run({"file_path": p}, ToolContext())
+            out = Read().run({"path": p}, ToolContext())
         self.assertTrue(out.startswith("Error: image too large"), out)
 
     def test_text_file_still_returns_plain_string(self):
         p = self._write(3)
-        out = Read().run({"file_path": p}, ToolContext())
+        out = Read().run({"path": p}, ToolContext())
         self.assertIsInstance(out, str)
         self.assertNotIn("[image: ", out)
 
@@ -680,7 +680,7 @@ class TestReadTool(unittest.TestCase):
         p = os.path.join(self.tmp.name, "shot")
         with open(p, "wb") as f:
             f.write(png)
-        out = Read().run({"file_path": p}, ToolContext())
+        out = Read().run({"path": p}, ToolContext())
         self.assertIn("[image: ", out)
         self.assertIn("image/png", out)
 
@@ -688,27 +688,27 @@ class TestReadTool(unittest.TestCase):
         p = os.path.join(self.tmp.name, "notes")
         with open(p, "w") as f:
             f.write("plain text")
-        out = Read().run({"file_path": p}, ToolContext())
+        out = Read().run({"path": p}, ToolContext())
         self.assertEqual(out, "plain text")
 
     def test_image_error_names_the_path_the_caller_gave(self):
         """The error names the caller's path, not the resolved one."""
         p = self._write_png(data=b"")
-        out = Read().run({"file_path": p}, ToolContext())
+        out = Read().run({"path": p}, ToolContext())
         self.assertIn(p, out)
         self.assertNotIn("cannot read", out)
 
     def test_full_read_too_large_refuses_like_gptel(self):
         p = self._write(20000)
         self.assertGreater(os.path.getsize(p), self.fs.READ_SIZE_LIMIT)
-        out = Read().run({"file_path": p}, ToolContext())
+        out = Read().run({"path": p}, ToolContext())
         self.assertIn("File is too large", out)
         self.assertIn("specify a line range", out)
         self.assertNotIn("line00000-", out)
 
     def test_range_read_streams_selected_lines(self):
         p = self._write(1000)
-        out = Read().run({"file_path": p, "start_line": 5, "end_line": 7}, ToolContext())
+        out = Read().run({"path": p, "start_line": 5, "end_line": 7}, ToolContext())
         self.assertIn("Showing lines 5-7:", out)
         self.assertNotIn("of 1000", out)  # total unknown when EOF not reached
         self.assertIn("line00004-", out)
@@ -717,7 +717,7 @@ class TestReadTool(unittest.TestCase):
 
     def test_end_line_only_starts_from_line_1(self):
         p = self._write(10)
-        out = Read().run({"file_path": p, "end_line": 3}, ToolContext())
+        out = Read().run({"path": p, "end_line": 3}, ToolContext())
         self.assertIn("Showing lines 1-3:", out)
         self.assertIn("line00000-", out)
         self.assertIn("line00002-", out)
@@ -725,7 +725,7 @@ class TestReadTool(unittest.TestCase):
 
     def test_start_line_only_reads_to_eof_with_total(self):
         p = self._write(10)
-        out = Read().run({"file_path": p, "start_line": 8}, ToolContext())
+        out = Read().run({"path": p, "start_line": 8}, ToolContext())
         self.assertIn("Showing lines 8-10 of 10:", out)
         self.assertIn("line00007-", out)
         self.assertIn("line00009-", out)
@@ -734,7 +734,7 @@ class TestReadTool(unittest.TestCase):
         """The 400 KB gate applies only to whole-file reads, not ranges."""
         p = self._write(20000, width=80)  # > 1 MB
         self.assertGreater(os.path.getsize(p), self.fs.READ_SIZE_LIMIT)
-        out = Read().run({"file_path": p, "start_line": 1, "end_line": 3}, ToolContext())
+        out = Read().run({"path": p, "start_line": 1, "end_line": 3}, ToolContext())
         self.assertNotIn("Error", out)
         self.assertIn("Showing lines 1-3:", out)
         self.assertIn("line00000-", out)
@@ -743,7 +743,7 @@ class TestReadTool(unittest.TestCase):
         p = os.path.join(self.tmp.name, "exact.txt")
         with open(p, "w") as f:
             f.write("x" * self.fs.READ_SIZE_LIMIT)
-        out = Read().run({"file_path": p}, ToolContext())
+        out = Read().run({"path": p}, ToolContext())
         self.assertEqual(len(out), self.fs.READ_SIZE_LIMIT)
         self.assertNotIn("Error", out)
 
@@ -751,32 +751,32 @@ class TestReadTool(unittest.TestCase):
         p = os.path.join(self.tmp.name, "nonl.txt")
         with open(p, "w") as f:
             f.write("a\nb\nc")
-        out = Read().run({"file_path": p, "start_line": 2, "end_line": 3}, ToolContext())
+        out = Read().run({"path": p, "start_line": 2, "end_line": 3}, ToolContext())
         self.assertIn("Showing lines 2-3 of 3:", out)
         self.assertIn("b\nc", out)
 
     def test_negative_start_line_clamped_to_1(self):
         p = self._write(10)
-        out = Read().run({"file_path": p, "start_line": -5, "end_line": 2}, ToolContext())
+        out = Read().run({"path": p, "start_line": -5, "end_line": 2}, ToolContext())
         self.assertIn("Showing lines 1-2:", out)
         self.assertIn("line00000-", out)
 
     def test_missing_file_errors(self):
-        out = Read().run({"file_path": os.path.join(self.tmp.name, "nope.txt")}, ToolContext())
+        out = Read().run({"path": os.path.join(self.tmp.name, "nope.txt")}, ToolContext())
         self.assertIn("Error", out)
 
     def test_empty_file_full_read_returns_empty_string(self):
         p = os.path.join(self.tmp.name, "empty.txt")
         open(p, "w").close()
-        self.assertEqual(Read().run({"file_path": p}, ToolContext()), "")
+        self.assertEqual(Read().run({"path": p}, ToolContext()), "")
 
     def test_empty_file_range_read_errors_without_none_in_message(self):
         p = os.path.join(self.tmp.name, "empty.txt")
         open(p, "w").close()
-        out = Read().run({"file_path": p, "start_line": 1, "end_line": 5}, ToolContext())
+        out = Read().run({"path": p, "start_line": 1, "end_line": 5}, ToolContext())
         self.assertIn("Error", out)
         self.assertNotIn("None", out)
-        out = Read().run({"file_path": p, "start_line": 1}, ToolContext())
+        out = Read().run({"path": p, "start_line": 1}, ToolContext())
         self.assertIn("Error", out)
         self.assertNotIn("None", out)
 
@@ -784,7 +784,7 @@ class TestReadTool(unittest.TestCase):
         p = os.path.join(self.tmp.name, "latin.txt")
         with open(p, "wb") as f:
             f.write(b"caf\xe9 \xff line\n")
-        out = Read().run({"file_path": p}, ToolContext())
+        out = Read().run({"path": p}, ToolContext())
         self.assertIn("line", out)
         self.assertNotIn("Error", out)
 
@@ -794,37 +794,37 @@ class TestReadTool(unittest.TestCase):
         with open(target, "w") as f:
             f.write("through link\n")
         symlink_or_skip(self, target, link)
-        out = Read().run({"file_path": link}, ToolContext())
+        out = Read().run({"path": link}, ToolContext())
         self.assertIn("through link", out)
 
     def test_read_spool_falls_back_to_truncation_when_tempdir_unwritable(self):
         self.fs._spool_dir = lambda: "/dev/null/definitely-not-a-dir"
         p = self._write(20000, width=80)
-        out = Read().run({"file_path": p, "start_line": 1, "end_line": 20000}, ToolContext())
+        out = Read().run({"path": p, "start_line": 1, "end_line": 20000}, ToolContext())
         self.assertIn("[truncated read]", out)
         self.assertNotIn("Stored in:", out)
 
     def test_range_read_reports_total_when_eof_reached(self):
         p = self._write(10)
-        out = Read().run({"file_path": p, "start_line": 8, "end_line": 999}, ToolContext())
+        out = Read().run({"path": p, "start_line": 8, "end_line": 999}, ToolContext())
         self.assertIn("Showing lines 8-10 of 10:", out)
         self.assertIn("line00009-", out)
 
     def test_range_read_errors_on_start_gt_end(self):
         p = self._write(10)
-        out = Read().run({"file_path": p, "start_line": 5, "end_line": 3}, ToolContext())
+        out = Read().run({"path": p, "start_line": 5, "end_line": 3}, ToolContext())
         self.assertIn("start_line 5 > end_line 3", out)
 
     def test_range_read_errors_when_start_beyond_eof(self):
         p = self._write(10)
-        out = Read().run({"file_path": p, "start_line": 99}, ToolContext())
+        out = Read().run({"path": p, "start_line": 99}, ToolContext())
         self.assertIn("start_line 99 > end_line 10", out)
 
     def test_large_range_spills_to_temp_file(self):
         p = self._write(20000, width=80)
-        out = Read().run({"file_path": p, "start_line": 1, "end_line": 20000}, ToolContext())
+        out = Read().run({"path": p, "start_line": 1, "end_line": 20000}, ToolContext())
         self.assertIn("read results too large", out)
-        m = re.search(r'file_path="([^"]+)"', out)
+        m = re.search(r'path="([^"]+)"', out)
         assert m is not None, out
         with open(m.group(1)) as f:
             content = f.read()
@@ -832,7 +832,7 @@ class TestReadTool(unittest.TestCase):
         self.assertIn("line19999-", content)
 
     def test_read_directory_errors(self):
-        out = Read().run({"file_path": self.tmp.name}, ToolContext())
+        out = Read().run({"path": self.tmp.name}, ToolContext())
         self.assertIn("Error", out)
 
     @unittest.skipIf(
@@ -847,7 +847,7 @@ class TestReadTool(unittest.TestCase):
             f.write("secret\n")
         os.chmod(p, 0o000)
         try:
-            out = Read().run({"file_path": p}, ToolContext())
+            out = Read().run({"path": p}, ToolContext())
         finally:
             os.chmod(p, 0o644)
         self.assertIn("Error", out)
@@ -892,7 +892,7 @@ class TestReadWebUrl(unittest.TestCase):
 
         for url in ("http://127.0.0.1:8000/shot.png", "https://example.com/shot.png"):
             with mock.patch("httpx.Client", side_effect=AssertionError("network used")):
-                out = Read().run({"file_path": url}, ToolContext())
+                out = Read().run({"path": url}, ToolContext())
             self.assertNotIsInstance(out, ToolResult)
             self.assertTrue(out.startswith("Error:"), out)
             self.assertIn("local files only", out)
@@ -902,7 +902,7 @@ class TestReadWebUrl(unittest.TestCase):
         p = os.path.join(self.tmp.name, "x.txt")
         with open(p, "w") as f:
             f.write("hello")
-        out = Read().run({"file_path": p}, ToolContext())
+        out = Read().run({"path": p}, ToolContext())
         self.assertEqual(out, "hello")
 
 
@@ -1329,7 +1329,7 @@ class TestWriteTool(unittest.TestCase):
     def test_new_file_shows_all_lines_added(self):
         with tempfile.TemporaryDirectory() as d:
             ctx, sess = make_ctx()
-            result = Write().run({"path": d, "filename": "new.txt", "content": "hi\n"}, ctx)
+            result = Write().run({"path": os.path.join(d, "new.txt"), "content": "hi\n"}, ctx)
             self.assertIn("Created file", result)
             self.assertEqual(len(sess.recorded_diffs), 1)
             self.assertIn("+hi", sess.recorded_diffs[0])
@@ -1340,7 +1340,9 @@ class TestWriteTool(unittest.TestCase):
             with open(path, "w") as f:
                 f.write("old content\n")
             ctx, sess = make_ctx()
-            result = Write().run({"path": d, "filename": "f.txt", "content": "new content\n"}, ctx)
+            result = Write().run(
+                {"path": os.path.join(d, "f.txt"), "content": "new content\n"}, ctx
+            )
             # an overwrite must not be reported as a creation
             self.assertIn("Overwrote file f.txt", result)
             self.assertNotIn("Created file", result)
@@ -1356,8 +1358,21 @@ class TestWriteTool(unittest.TestCase):
             with open(path, "wb") as f:
                 f.write(b"same\n")
             ctx, sess = make_ctx()
-            Write().run({"path": d, "filename": "f.txt", "content": "same\n"}, ctx)
+            Write().run({"path": os.path.join(d, "f.txt"), "content": "same\n"}, ctx)
             self.assertEqual(sess.recorded_diffs, [])
+
+    def test_write_rejects_non_file_paths(self):
+        """An empty path, a trailing separator or an existing directory
+        must be refused up front, not written as (or over) a directory."""
+        with tempfile.TemporaryDirectory() as d:
+            os.makedirs(os.path.join(d, "sub"))
+            ctx, _ = make_ctx()
+            for path in ("", os.path.join(d, "newdir") + os.sep, os.path.join(d, "sub")):
+                with self.subTest(path=path):
+                    result = Write().run({"path": path, "content": "x"}, ctx)
+                    self.assertTrue(result.startswith("Error: `path`"), result)
+            self.assertEqual(os.listdir(d), ["sub"])
+            self.assertEqual(os.listdir(os.path.join(d, "sub")), [])
 
     def test_write_content_bytes_are_exact(self):
         """Regression: the default text-mode write translated LF to
@@ -1365,32 +1380,9 @@ class TestWriteTool(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             path = os.path.join(d, "mixed.txt")
             ctx, _ = make_ctx()
-            Write().run({"path": d, "filename": "mixed.txt", "content": "a\r\nb\n"}, ctx)
+            Write().run({"path": os.path.join(d, "mixed.txt"), "content": "a\r\nb\n"}, ctx)
             with open(path, "rb") as f:
                 self.assertEqual(f.read(), b"a\r\nb\n")
-
-    def test_write_full_path_in_filename_expands_tilde(self):
-        """The LLM may put the full path in `filename`; a leading ~ there
-        must expand to the home directory, not a literal ~ dir."""
-        with tempfile.TemporaryDirectory() as d:
-            home = os.path.join(d, "home")
-            os.makedirs(home)
-            saved = os.environ.get("HOME")
-            os.environ["HOME"] = home
-            try:
-                ctx, _ = make_ctx()
-                # Use absolute path directly since tilde expansion has platform quirks
-                abs_path = os.path.join(home, "notes.txt")
-                result = Write().run({"path": ".", "filename": abs_path, "content": "hi\n"}, ctx)
-                self.assertIn("Created file", result)
-                with open(abs_path) as f:
-                    self.assertEqual(f.read(), "hi\n")
-                self.assertFalse(os.path.exists(os.path.join(d, "~")))
-            finally:
-                if saved is not None:
-                    os.environ["HOME"] = saved
-                else:
-                    os.environ.pop("HOME", None)
 
     def test_overwrite_non_utf8_file_does_not_fail(self):
         """Regression: reading the old content with strict UTF-8 raised
@@ -1400,7 +1392,7 @@ class TestWriteTool(unittest.TestCase):
             with open(path, "wb") as f:
                 f.write(b"caf\xe9 l\xe9on\n")
             ctx, sess = make_ctx()
-            result = Write().run({"path": d, "filename": "latin1.txt", "content": "new\n"}, ctx)
+            result = Write().run({"path": os.path.join(d, "latin1.txt"), "content": "new\n"}, ctx)
             self.assertIn("Overwrote file", result)
             with open(path, "rb") as f:
                 self.assertEqual(f.read(), b"new\n")
@@ -1549,7 +1541,7 @@ class TestReadErrorPaths(unittest.TestCase):
             with open(p, "w") as f:
                 f.write("a\nb\nc\n")
             with mock.patch("builtins.open", side_effect=OSError("boom")):
-                out = Read().run({"file_path": p, "start_line": 1}, ToolContext())
+                out = Read().run({"path": p, "start_line": 1}, ToolContext())
             self.assertIn("Error: cannot read", out)
 
 
@@ -1741,7 +1733,7 @@ class TestWriteEditErrors(unittest.TestCase):
 
         with mock.patch("builtins.open", side_effect=fake_open):
             out = Write().run(
-                {"path": self.tmp.name, "filename": "f.txt", "content": "new\n"},
+                {"path": os.path.join(self.tmp.name, "f.txt"), "content": "new\n"},
                 self.ctx,
             )
         self.assertIn("Overwrote file", out)
@@ -1753,7 +1745,7 @@ class TestWriteEditErrors(unittest.TestCase):
         # os.replace, so that is the failure point to inject now
         with mock.patch("pathlib.Path.write_text", side_effect=OSError("disk full")):
             out = Write().run(
-                {"path": self.tmp.name, "filename": "never.txt", "content": "x"},
+                {"path": os.path.join(self.tmp.name, "never.txt"), "content": "x"},
                 self.ctx,
             )
         self.assertIn("Error", out)
@@ -2413,12 +2405,12 @@ class TestTildeExpansion(unittest.TestCase):
         p = os.path.join(self.home, "file.txt")
         with open(p, "w") as f:
             f.write("content\n")
-        out = Read().run({"file_path": "~/file.txt"}, ToolContext())
+        out = Read().run({"path": "~/file.txt"}, ToolContext())
         self.assertIn("content", out)
 
     def test_write_expands_tilde(self):
         out = Write().run(
-            {"path": "~/sub", "filename": "out.txt", "content": "hi\n"},
+            {"path": "~/sub/out.txt", "content": "hi\n"},
             ToolContext(),
         )
         self.assertIn("Created", out)
@@ -2501,7 +2493,7 @@ class TestWritesAreAtomic(unittest.TestCase):
     def test_write_preserves_file_when_write_fails(self):
         with self._failing_write():
             out = Write().run(
-                {"path": self.tmp.name, "filename": "victim.txt", "content": "clobber"},
+                {"path": os.path.join(self.tmp.name, "victim.txt"), "content": "clobber"},
                 self.ctx,
             )
         self.assertTrue(out.startswith("Error"))
@@ -2552,7 +2544,7 @@ class TestWritesAreAtomic(unittest.TestCase):
         self.assertEqual(stat.S_IMODE(os.stat(self.path).st_mode), 0o750)
 
     def test_write_new_file_uses_umask_default(self):
-        Write().run({"path": self.tmp.name, "filename": "new.txt", "content": "hi\n"}, self.ctx)
+        Write().run({"path": os.path.join(self.tmp.name, "new.txt"), "content": "hi\n"}, self.ctx)
         current = os.umask(0o022)
         os.umask(current)
         mode = stat.S_IMODE(os.stat(os.path.join(self.tmp.name, "new.txt")).st_mode)

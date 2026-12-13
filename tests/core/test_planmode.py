@@ -186,7 +186,7 @@ class TestPlanExitConfirm(unittest.TestCase):
                 result = fs._spool(big, "grep")
             finally:
                 fs._spool_dir = orig
-            m = re.search(r'file_path="([^"]+)"', result)
+            m = re.search(r'path="([^"]+)"', result)
             self.assertIsNotNone(m, result)
             self.assertTrue(os.path.exists(m.group(1)))
             s.close()

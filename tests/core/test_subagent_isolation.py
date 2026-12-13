@@ -424,7 +424,7 @@ class TestSubagentIsolation(unittest.TestCase):
                     "",
                     [
                         ToolCall(id="s1", name="Agent", arguments=AGENT_CALL),
-                        ToolCall(id="s2", name="Read", arguments='{"file_path": "/tmp/x.py"}'),
+                        ToolCall(id="s2", name="Read", arguments='{"path": "/tmp/x.py"}'),
                         ToolCall(id="s3", name="Bash", arguments='{"command": "echo hi"}'),
                     ],
                 ),

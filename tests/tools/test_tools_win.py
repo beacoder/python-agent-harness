@@ -444,22 +444,22 @@ class TestWindowsPathArgRepair(unittest.TestCase):
     def test_lone_backslashes_are_escaped_and_parsed(self):
         from python_agent_harness.core.tool_runner import _loads_lenient
 
-        raw = '{"file_path": "C:' + "\\" + "Users" + "\\" + "me" + "\\" + 'a.txt"}'
+        raw = '{"path": "C:' + "\\" + "Users" + "\\" + "me" + "\\" + 'a.txt"}'
         with self.assertRaises(json.JSONDecodeError):
             json.loads(raw)  # the failure being fixed
-        self.assertEqual(_loads_lenient(raw), {"file_path": "C:\\Users\\me\\a.txt"})
+        self.assertEqual(_loads_lenient(raw), {"path": "C:\\Users\\me\\a.txt"})
 
     def test_valid_escapes_are_left_alone(self):
         from python_agent_harness.core.tool_runner import _loads_lenient
 
-        raw = '{"content": "a\\nb\\tc", "file_path": "C:\\\\x\\\\y.txt"}'
+        raw = '{"content": "a\\nb\\tc", "path": "C:\\\\x\\\\y.txt"}'
         self.assertEqual(_loads_lenient(raw), json.loads(raw))
 
     def test_other_malformed_json_still_raises(self):
         from python_agent_harness.core.tool_runner import _loads_lenient
 
         with self.assertRaises(json.JSONDecodeError):
-            _loads_lenient('{"file_path": "unterminated')
+            _loads_lenient('{"path": "unterminated')
 
     def test_control_chars_in_path_are_restored(self):
         from python_agent_harness.io.paths import repair_path_escapes
@@ -480,7 +480,7 @@ class TestWindowsPathArgRepair(unittest.TestCase):
     def test_content_with_tabs_and_newlines_is_not_repaired(self):
         from python_agent_harness.core.tool_runner import _normalize_args
 
-        args = _normalize_args({"path": ".", "filename": "a.py", "content": "x\t=\n1"})
+        args = _normalize_args({"path": "a.py", "content": "x\t=\n1"})
         self.assertEqual(args["content"], "x\t=\n1")
 
 
@@ -500,7 +500,7 @@ class TestPosixBehaviourUnchanged(unittest.TestCase):
     def test_lenient_parse_does_not_second_guess_off_windows(self):
         from python_agent_harness.core import tool_runner
 
-        raw = '{"file_path": "C:' + "\\" + 'Users"}'
+        raw = '{"path": "C:' + "\\" + 'Users"}'
         with (
             mock.patch.object(tool_runner, "is_windows", return_value=False),
             self.assertRaises(json.JSONDecodeError),
@@ -510,17 +510,17 @@ class TestPosixBehaviourUnchanged(unittest.TestCase):
     def test_lenient_parse_repairs_on_windows(self):
         from python_agent_harness.core import tool_runner
 
-        raw = '{"file_path": "C:' + "\\" + 'Users"}'
+        raw = '{"path": "C:' + "\\" + 'Users"}'
         with mock.patch.object(tool_runner, "is_windows", return_value=True):
-            self.assertEqual(tool_runner._loads_lenient(raw), {"file_path": "C:\\Users"})
+            self.assertEqual(tool_runner._loads_lenient(raw), {"path": "C:\\Users"})
 
     def test_arg_normalization_is_a_noop_off_windows(self):
         from python_agent_harness.core import tool_runner
 
         cases = [
-            ("Read", {"file_path": "a.txt"}),
+            ("Read", {"path": "a.txt"}),
             ("Edit", {"path": "a.txt", "old_str": "x", "new_str": "y"}),
-            ("Write", {"path": "d", "filename": "a.txt", "content": "x"}),
+            ("Write", {"path": "d/a.txt", "content": "x"}),
         ]
         with mock.patch.object(tool_runner, "is_windows", return_value=False):
             for name, args in cases:
@@ -543,13 +543,13 @@ class TestLenientParseEdgeCases(unittest.TestCase):
         """C:\\users and C:\\update are lone backslashes, not unicode escapes."""
         for seg in ("users", "update", "Users", "OAM", "data"):
             with self.subTest(seg=seg):
-                raw = '{"file_path": "C:' + "\\" + seg + "\\" + 'a.txt"}'
-                got = self.runner._loads_lenient(raw)["file_path"]
+                raw = '{"path": "C:' + "\\" + seg + "\\" + 'a.txt"}'
+                got = self.runner._loads_lenient(raw)["path"]
                 self.assertEqual(got, "C:\\" + seg + "\\a.txt")
 
     def test_real_unicode_escape_is_preserved(self):
-        raw = '{"file_path": "caf' + "\\" + 'u00e9.txt"}'
-        self.assertEqual(self.runner._loads_lenient(raw)["file_path"], "caf\u00e9.txt")
+        raw = '{"path": "caf' + "\\" + 'u00e9.txt"}'
+        self.assertEqual(self.runner._loads_lenient(raw)["path"], "caf\u00e9.txt")
 
 
 if __name__ == "__main__":

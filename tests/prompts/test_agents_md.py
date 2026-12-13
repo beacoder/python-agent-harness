@@ -254,7 +254,7 @@ class TestNoPerDirectoryDiscovery(unittest.TestCase):
             (pkg / "AGENTS.md").write_text("NESTED RULES", encoding="utf-8")
             f = pkg / "mod.py"
             f.write_text("content\n", encoding="utf-8")
-            result = Read().run({"file_path": str(f)}, ToolContext())
+            result = Read().run({"path": str(f)}, ToolContext())
             self.assertEqual(result, "content\n")
             self.assertNotIn("NESTED RULES", result)
             self.assertNotIn("<system-reminder>", result)

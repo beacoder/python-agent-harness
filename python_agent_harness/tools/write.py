@@ -34,29 +34,25 @@ class Write(Tool):
     parameters = {
         "type": "object",
         "properties": {
-            "path": {"type": "string", "description": "Directory for the file"},
-            "filename": {"type": "string", "description": "File name"},
+            "path": {"type": "string", "description": "The full path to the file to be written"},
             "content": {"type": "string", "description": "Full file content"},
         },
-        "required": ["path", "filename", "content"],
+        "required": ["path", "content"],
     }
 
     def run(self, args: dict, ctx: ToolContext) -> str:
-        dir_path = args.get("path") or "."
-        filename = args.get("filename") or ""
         content = args.get("content")
         if content is None:
             return "Error: Required argument `content' missing"
-        # LLM may put the full file path in "filename" or in "path"
-        if filename:
-            path = resolve_path(
-                os.path.join(os.path.expanduser(dir_path), os.path.expanduser(filename)),
-                ctx.cwd,
-            )
-        else:
-            path = resolve_path(dir_path, ctx.cwd)
-        if not filename:
-            filename = os.path.basename(path) or os.path.basename(dir_path)
+        raw = args.get("path") or ""
+        # checked before resolve_path: realpath drops a trailing separator
+        if not raw or raw.endswith((os.sep, os.altsep or os.sep)):
+            return f"Error: `path` must be a file path, got {raw!r}"
+        path = resolve_path(raw, ctx.cwd)
+        if os.path.isdir(path):
+            return f"Error: `path` is a directory, not a file: {path}"
+        filename = os.path.basename(path)
+        dir_path = os.path.dirname(path) or "."
         existed = os.path.exists(path)
         old_content = ""
         if existed:

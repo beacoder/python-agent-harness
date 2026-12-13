@@ -70,10 +70,10 @@ class TestClientStreaming(unittest.TestCase):
         self.assertEqual(len(msg.tool_calls), 1)
         self.assertEqual(msg.tool_calls[0].id, "call_1")
         self.assertEqual(msg.tool_calls[0].name, "Read")
-        self.assertEqual(msg.tool_calls[0].arguments, '{"file_path": "/tmp/x.py"}')
+        self.assertEqual(msg.tool_calls[0].arguments, '{"path": "/tmp/x.py"}')
         self.assertEqual(
             tc_fragments,
-            [("Read", "call_1", '{"file_path": "/tmp/x.py"}')],
+            [("Read", "call_1", '{"path": "/tmp/x.py"}')],
         )
         c.close()
 
@@ -321,7 +321,7 @@ class TestClientNonStreaming(unittest.TestCase):
                                 "type": "function",
                                 "function": {
                                     "name": "Read",
-                                    "arguments": '{"file_path": "/tmp/a.py"}',
+                                    "arguments": '{"path": "/tmp/a.py"}',
                                 },
                             },
                             {
@@ -360,13 +360,13 @@ class TestClientNonStreaming(unittest.TestCase):
         self.assertEqual(len(msg.tool_calls), 2)
         self.assertEqual(msg.tool_calls[0].id, "call_1")
         self.assertEqual(msg.tool_calls[0].name, "Read")
-        self.assertEqual(msg.tool_calls[0].arguments, '{"file_path": "/tmp/a.py"}')
+        self.assertEqual(msg.tool_calls[0].arguments, '{"path": "/tmp/a.py"}')
         self.assertEqual(msg.tool_calls[1].name, "Grep")
         self.assertEqual(msg.tool_calls[1].arguments, '{"regex": "x", "path": "/tmp"}')
         self.assertEqual(
             tc_calls,
             [
-                ("Read", "call_1", '{"file_path": "/tmp/a.py"}'),
+                ("Read", "call_1", '{"path": "/tmp/a.py"}'),
                 ("Grep", "call_2", '{"regex": "x", "path": "/tmp"}'),
             ],
         )
@@ -945,7 +945,7 @@ class TestClientLogging(unittest.TestCase):
             resp = Message(
                 role="assistant",
                 content="hello",
-                tool_calls=[ToolCall(id="c1", name="Read", arguments='{"file_path": "/tmp/x"}')],
+                tool_calls=[ToolCall(id="c1", name="Read", arguments='{"path": "/tmp/x"}')],
             )
             text = self._logged(d, payload, resp, Usage(input_tokens=5, output_tokens=2))
         marker, body = self._parse_logs(text)
@@ -957,7 +957,7 @@ class TestClientLogging(unittest.TestCase):
         self.assertEqual(reply["content"], "hello")
         self.assertEqual(
             reply["tool_calls"][0]["function"]["arguments"],
-            '{"file_path": "/tmp/x"}',
+            '{"path": "/tmp/x"}',
         )
 
     def test_dict_arguments_json_encoded(self):

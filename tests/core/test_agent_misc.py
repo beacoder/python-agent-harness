@@ -86,7 +86,7 @@ class TestBashAsync(unittest.TestCase):
                 ToolCall(
                     id="b2",
                     name="Read",
-                    arguments=json.dumps({"file_path": os.path.join(tmpdir, "x.txt")}),
+                    arguments=json.dumps({"path": os.path.join(tmpdir, "x.txt")}),
                 ),
             ]
             loop._run_tool_round()

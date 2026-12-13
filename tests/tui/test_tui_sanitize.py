@@ -166,7 +166,7 @@ class TestTuiTerminalEscapes(unittest.TestCase):
 
     def test_no_escape_reaches_the_terminal(self):
         diff = "--- a/x\n+++ b/x\n@@ -1 +1 @@\n-old\n+new" + HOSTILE + "\n"
-        call = ToolCall(id="1", name="Read", arguments='{"file_path": "x' + HOSTILE + '"}')
+        call = ToolCall(id="1", name="Read", arguments='{"path": "x' + HOSTILE + '"}')
         call.diff = diff
         out = self._render(
             [

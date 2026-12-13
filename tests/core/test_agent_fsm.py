@@ -52,7 +52,7 @@ class TestAgentFSM(unittest.TestCase):
         session = RecordingSession()
         session.tools_enabled = False
         session.client.script = [
-            ("", [ToolCall(id="1", name="Read", arguments='{"file_path": "/tmp/x.py"}')]),
+            ("", [ToolCall(id="1", name="Read", arguments='{"path": "/tmp/x.py"}')]),
             "final",
         ]
         loop = AgentLoop(session, messages=[Message(role="user", content="read it")])
@@ -97,7 +97,7 @@ class TestAgentFSM(unittest.TestCase):
         session = RecordingSession()
         session.tools_enabled = False
         session.client.script = [
-            ("partial", [ToolCall(id="1", name="Read", arguments='{"file_path": "/tmp/x.py"}')]),
+            ("partial", [ToolCall(id="1", name="Read", arguments='{"path": "/tmp/x.py"}')]),
         ]
         loop = AgentLoop(
             session,
@@ -168,7 +168,7 @@ class TestAgentFSM(unittest.TestCase):
         session = RecordingSession()
         session.tools_enabled = False
         session.client.script = [
-            ("", [ToolCall(id="1", name="Read", arguments='{"file_path": "/tmp/x.py"}')]),
+            ("", [ToolCall(id="1", name="Read", arguments='{"path": "/tmp/x.py"}')]),
             "done",
         ]
         loop = AgentLoop(session, messages=[Message(role="user", content="hi")])

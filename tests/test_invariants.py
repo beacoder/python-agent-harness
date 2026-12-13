@@ -80,14 +80,14 @@ def valid_args(name, tag):
     """Schema-valid arguments for NAME (every required param present,
     so the call reaches execute_tool instead of failing validation)."""
     if name == "Read":
-        return {"file_path": f"/tmp/pah-prop-{tag}.py"}
+        return {"path": f"/tmp/pah-prop-{tag}.py"}
     if name == "Grep":
         return {"regex": "x", "path": "/tmp"}
     if name == "Glob":
         return {"pattern": "*.py"}
     if name == "Bash":
         return {"command": "echo hi"}
-    return {"path": "/tmp", "filename": f"{tag}.txt", "content": "x"}
+    return {"path": f"/tmp/pah-prop-{tag}.txt", "content": "x"}
 
 
 def well_formed_call(rng, round_no, i):
@@ -694,7 +694,7 @@ class TestPlanModeWriteGuard(unittest.TestCase):
             filename = f"{tag}.txt"
             return (
                 name,
-                {"path": path, "filename": filename, "content": "x"},
+                {"path": os.path.join(path, filename), "content": "x"},
                 os.path.realpath(os.path.join(path, filename)),
             )
         if name == "Edit":
@@ -745,10 +745,9 @@ class TestPlanModeWriteGuard(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="pah-prop-plan-") as tmpdir:
             session = self.make_plan_session(tmpdir)
             plan_file = session.plan_mode.plan_file
-            dirname, basename = os.path.split(plan_file)
             r = session.execute_tool(
                 "Write",
-                {"path": dirname, "filename": basename, "content": "# plan\n"},
+                {"path": plan_file, "content": "# plan\n"},
                 call_id="w1",
             )
             self.assertNotIn("blocked by plan mode", r)
@@ -773,7 +772,7 @@ class TestPlanModeWriteGuard(unittest.TestCase):
             symlink_or_skip(self, plan_file, link)
             r = session.execute_tool(
                 "Write",
-                {"path": tmpdir, "filename": "plan-link.txt", "content": "via link"},
+                {"path": link, "content": "via link"},
                 call_id="w2",
             )
             self.assertNotIn("blocked by plan mode", r)
@@ -796,10 +795,9 @@ class TestPlanModeWriteGuard(unittest.TestCase):
                 session = self.make_plan_session(tmpdir)
             plan_file = session.plan_mode.plan_file
             self.assertTrue(os.path.isfile(plan_file))
-            dirname, basename = os.path.split(plan_file)
             r = session.execute_tool(
                 "Write",
-                {"path": dirname, "filename": basename, "content": "# plan\n"},
+                {"path": plan_file, "content": "# plan\n"},
                 call_id="w1",
             )
             self.assertNotIn("blocked by plan mode", r)
@@ -812,7 +810,7 @@ class TestPlanModeWriteGuard(unittest.TestCase):
             target = os.path.join(tmpdir, "readme.txt")
             with open(target, "w") as f:
                 f.write("hello plan world\n")
-            r = session.execute_tool("Read", {"file_path": target}, call_id="r1")
+            r = session.execute_tool("Read", {"path": target}, call_id="r1")
             self.assertNotIn("blocked by plan mode", r)
             self.assertEqual(r, "hello plan world\n")
             for name, args in (
@@ -880,15 +878,16 @@ class TestPlanModeWriteGuard(unittest.TestCase):
 
             session.execute_tool = execute
             r = session.execute_tool(
-                "Write", {"path": tmpdir, "filename": "built.txt", "content": "built"}, call_id="b1"
+                "Write",
+                {"path": os.path.join(tmpdir, "built.txt"), "content": "built"},
+                call_id="b1",
             )
             self.assertNotIn("blocked by plan mode", r)
             self.assertTrue(os.path.exists(os.path.join(tmpdir, "built.txt")))
             r = session.execute_tool(
                 "Write",
                 {
-                    "path": os.path.join(tmpdir, "sub"),
-                    "filename": "nested.txt",
+                    "path": os.path.join(tmpdir, "sub", "nested.txt"),
                     "content": "nested",
                 },
                 call_id="b2",
@@ -1221,12 +1220,12 @@ class TestRetryNoDuplication(unittest.TestCase):
                     # final attempt streams a tool call in fragments; like
                     # real OpenAI streams, id/name appear only in the FIRST
                     # fragment (the client accumulates the rest)
-                    args_full = '{"file_path": "/tmp/prop-retry.py"}'
+                    args_full = '{"path": "/tmp/prop-retry.py"}'
                     script.append(
                         (
                             "full",
                             [
-                                (0, "call_final", "Read", '{"file_path": "/tmp/prop'),
+                                (0, "call_final", "Read", '{"path": "/tmp/prop'),
                                 (0, "", "", '-retry.py"}'),
                             ],
                         )

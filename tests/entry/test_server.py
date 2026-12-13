@@ -1424,7 +1424,7 @@ class ServeBudgetEndToEndTests(unittest.TestCase):
         session = RecordingSession()
         # A model that never stops calling tools: only a budget ends it.
         session.client.script = [
-            ("", [ToolCall(id=str(i), name="Read", arguments='{"file_path": "/tmp/x.py"}')])
+            ("", [ToolCall(id=str(i), name="Read", arguments='{"path": "/tmp/x.py"}')])
             for i in range(50)
         ]
         out = io.StringIO()
@@ -1722,7 +1722,7 @@ class IncrementalUsageTests(unittest.TestCase):
 
         session = RecordingSession()
         session.client.script = [
-            ("", [ToolCall(id=str(i), name="Read", arguments='{"file_path": "/tmp/x.py"}')])
+            ("", [ToolCall(id=str(i), name="Read", arguments='{"path": "/tmp/x.py"}')])
             for i in range(rounds)
         ] + [("done", None)]
         seen: list = []
@@ -1828,7 +1828,7 @@ class RaiseSiteErrorCodeTests(unittest.TestCase):
 
         session = RecordingSession()
         session.client.script = [
-            ("", [ToolCall(id=str(i), name="Read", arguments='{"file_path": "/tmp/x.py"}')])
+            ("", [ToolCall(id=str(i), name="Read", arguments='{"path": "/tmp/x.py"}')])
             for i in range(5)
         ]
         seen: list = []

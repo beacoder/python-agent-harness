@@ -544,15 +544,7 @@ class Session:
         )
 
     def _tool_path(self, name: str, args: dict[str, Any]) -> str | None:
-        if name == "Write":
-            return resolve_path(
-                os.path.join(
-                    os.path.expanduser(str(args.get("path", ""))),
-                    os.path.expanduser(str(args.get("filename", ""))),
-                ),
-                self.project_dir,
-            )
-        if name == "Edit":
+        if name in ("Write", "Edit"):
             return resolve_path(str(args.get("path", "")), self.project_dir)
         return None
 

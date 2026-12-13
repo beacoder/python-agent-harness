@@ -159,7 +159,7 @@ def _spool(text: str, label: str) -> str:
         f"Stored in: {temp_file}\n\n"
         f"First {SPOOL_LINES} lines:\n\n"
         f"{preview}\n\n"
-        f'[Use Read tool with file_path="{temp_file}" to view full results]'
+        f'[Use Read tool with path="{temp_file}" to view full results]'
     )
 
 

@@ -60,7 +60,7 @@ class Read(Tool):
     parameters = {
         "type": "object",
         "properties": {
-            "file_path": {"type": "string", "description": "The path to the file to be read"},
+            "path": {"type": "string", "description": "The path to the file to be read"},
             "start_line": {
                 "type": "integer",
                 "description": "The line to start reading from, defaults to the start of the file",
@@ -70,7 +70,7 @@ class Read(Tool):
                 "description": "The line up to which to read, defaults to the end of the file.",
             },
         },
-        "required": ["file_path"],
+        "required": ["path"],
     }
 
     @staticmethod
@@ -94,7 +94,7 @@ class Read(Tool):
             return None
 
     def run(self, args: dict, ctx: ToolContext) -> str:
-        path = args["file_path"]
+        path = args["path"]
         if path.lower().startswith(("http://", "https://")):
             # no network access from a read-only tool (plan mode allows it)
             return (

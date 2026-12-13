@@ -208,7 +208,7 @@ class TestDisplayArgs(unittest.TestCase):
         )
 
     def test_raw_json_string_is_parsed(self):
-        self.assertEqual(display_args('{"file_path": "/tmp/a.py"}'), {"file_path": "'/tmp/a.py'"})
+        self.assertEqual(display_args('{"path": "/tmp/a.py"}'), {"path": "'/tmp/a.py'"})
 
     def test_unparseable_args_yield_nothing(self):
         """A model can truncate its own JSON; a label is not worth raising."""
@@ -218,8 +218,8 @@ class TestDisplayArgs(unittest.TestCase):
     def test_content_is_excluded(self):
         """A Write/Edit payload is megabytes -- far too big for a label,
         and it is rendered as a diff instead."""
-        out = display_args({"file_path": "/a", "content": "x" * 5000})
-        self.assertEqual(out, {"file_path": "'/a'"})
+        out = display_args({"path": "/a", "content": "x" * 5000})
+        self.assertEqual(out, {"path": "'/a'"})
 
     def test_long_values_are_truncated(self):
         out = display_args({"command": "echo " + "y" * 300})

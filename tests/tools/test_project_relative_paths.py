@@ -83,7 +83,7 @@ class TestProjectRelativePaths(unittest.TestCase):
         )
 
     def test_read(self) -> None:
-        self.assertEqual(Read().run({"file_path": "f.txt"}, self.ctx), "project\n")
+        self.assertEqual(Read().run({"path": "f.txt"}, self.ctx), "project\n")
 
     def test_edit_string_replace(self) -> None:
         out = Edit().run({"path": "f.txt", "old_str": "project", "new_str": "edited"}, self.ctx)
@@ -92,7 +92,7 @@ class TestProjectRelativePaths(unittest.TestCase):
         self.assertEqual(self._read(self.elsewhere), "elsewhere\n")
 
     def test_write(self) -> None:
-        out = Write().run({"path": ".", "filename": "new.txt", "content": "x\n"}, self.ctx)
+        out = Write().run({"path": "new.txt", "content": "x\n"}, self.ctx)
         self.assertNotIn("Error", out)
         self.assertTrue(os.path.isfile(os.path.join(self.project, "new.txt")))
         self.assertFalse(os.path.exists(os.path.join(self.elsewhere, "new.txt")))
@@ -133,8 +133,7 @@ class TestProjectRelativePaths(unittest.TestCase):
         expected = os.path.join(self.project, "f.txt")
         for name, args in (
             ("Edit", {"path": "f.txt"}),
-            ("Write", {"path": ".", "filename": "f.txt"}),
-            ("Write", {"path": "f.txt", "filename": ""}),
+            ("Write", {"path": "f.txt"}),
         ):
             with self.subTest(name=name, args=args):
                 self.assertEqual(Session._tool_path(stub, name, args), expected)

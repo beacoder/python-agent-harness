@@ -74,7 +74,7 @@ class Handler(BaseHTTPRequestHandler):
                                         "id": "call_1",
                                         "function": {
                                             "name": "Read",
-                                            "arguments": '{"file_path": "/tmp/x.py"}',
+                                            "arguments": '{"path": "/tmp/x.py"}',
                                         },
                                     }
                                 ]

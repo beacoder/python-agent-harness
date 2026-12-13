@@ -132,9 +132,7 @@ class TestTokenizer(unittest.TestCase):
             {
                 "role": "assistant",
                 "content": "hi",
-                "tool_calls": [
-                    {"function": {"name": "read", "arguments": '{"file_path": "a.py"}'}}
-                ],
+                "tool_calls": [{"function": {"name": "read", "arguments": '{"path": "a.py"}'}}],
             },
         ]
         tools = [{"type": "function", "function": {"name": "read"}}]

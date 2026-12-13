@@ -900,13 +900,13 @@ class TestTuiRender(unittest.TestCase):
             Message(
                 role="assistant",
                 content="",
-                tool_calls=[ToolCall(id="1", name="Read", arguments='{"file_path": "a.py"}')],
+                tool_calls=[ToolCall(id="1", name="Read", arguments='{"path": "a.py"}')],
             ),
             Message(role="tool", content="x", tool_call_id="1", name="Read"),
         ]
         tui.console.print(tui._render_conversation())
         out = buf.getvalue()
-        self.assertIn("tool: Read(file_path='a.py')", out)
+        self.assertIn("tool: Read(path='a.py')", out)
 
     def test_tool_call_long_args_truncated_not_dropped(self):
         """A long argument value (e.g. a long Bash command) is truncated
@@ -941,7 +941,7 @@ class TestTuiRender(unittest.TestCase):
                     ToolCall(
                         id="1",
                         name="Write",
-                        arguments='{"file_path": "a.py", "content": "huge body"}',
+                        arguments='{"path": "a.py", "content": "huge body"}',
                     )
                 ],
             ),
@@ -949,7 +949,7 @@ class TestTuiRender(unittest.TestCase):
         ]
         tui.console.print(tui._render_conversation())
         out = buf.getvalue()
-        self.assertIn("tool: Write(file_path='a.py')", out)
+        self.assertIn("tool: Write(path='a.py')", out)
         self.assertNotIn("huge body", out)
 
     # ------------------------------------------------------------------

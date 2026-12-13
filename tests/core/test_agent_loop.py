@@ -109,7 +109,7 @@ class TestAgentLoop(unittest.TestCase):
         notified: list[tuple[str, object]] = []
         session.notify_fn = lambda kind, data=None: notified.append((kind, data))
         session.client.script = [
-            ("", [ToolCall(id="1", name="Read", arguments='{"file_path": "/tmp/x.py"}')]),
+            ("", [ToolCall(id="1", name="Read", arguments='{"path": "/tmp/x.py"}')]),
             "done",
         ]
         loop = AgentLoop(session, messages=[Message(role="user", content="hi")])
@@ -118,7 +118,7 @@ class TestAgentLoop(unittest.TestCase):
         starts = [d for k, d in notified if k == "tool_start"]
         calls = [d for k, d in notified if k == "tool_calls"]
         self.assertEqual(starts, [["Read"]])  # unchanged: plain names
-        self.assertEqual(calls, [[{"name": "Read", "args": {"file_path": "'/tmp/x.py'"}}]])
+        self.assertEqual(calls, [[{"name": "Read", "args": {"path": "'/tmp/x.py'"}}]])
         # tool_calls must follow tool_start, so a UI can enrich the row
         # tool_start just opened
         kinds = [k for k, _ in notified]
@@ -133,9 +133,9 @@ class TestAgentLoop(unittest.TestCase):
         session.client.script = [
             (
                 "partial answer",
-                [ToolCall(id="1", name="Read", arguments='{"file_path": "/tmp/x.py"}')],
+                [ToolCall(id="1", name="Read", arguments='{"path": "/tmp/x.py"}')],
             ),
-            ("", [ToolCall(id="2", name="Read", arguments='{"file_path": "/tmp/x.py"}')]),
+            ("", [ToolCall(id="2", name="Read", arguments='{"path": "/tmp/x.py"}')]),
         ]
         loop = AgentLoop(
             session,
@@ -154,8 +154,8 @@ class TestAgentLoop(unittest.TestCase):
         session = RecordingSession()
         session.tools_enabled = False
         session.client.script = [
-            ("", [ToolCall(id="1", name="Read", arguments='{"file_path": "/tmp/x.py"}')]),
-            ("", [ToolCall(id="2", name="Read", arguments='{"file_path": "/tmp/x.py"}')]),
+            ("", [ToolCall(id="1", name="Read", arguments='{"path": "/tmp/x.py"}')]),
+            ("", [ToolCall(id="2", name="Read", arguments='{"path": "/tmp/x.py"}')]),
         ]
         loop = AgentLoop(
             session,
@@ -173,7 +173,7 @@ class TestAgentLoop(unittest.TestCase):
         session = RecordingSession()
         with mock.patch("python_agent_harness.session.config.MAX_NUDGES", 1):
             session.client.script = [
-                ("", [ToolCall(id="1", name="Read", arguments='{"file_path": "/tmp/x.py"}')]),
+                ("", [ToolCall(id="1", name="Read", arguments='{"path": "/tmp/x.py"}')]),
                 "final answer",
                 "final answer",
             ]
@@ -198,7 +198,7 @@ class TestAgentLoop(unittest.TestCase):
             (
                 "",
                 [
-                    ToolCall(id="1", name="Read", arguments='{"file_path": "/tmp/x.py"}'),
+                    ToolCall(id="1", name="Read", arguments='{"path": "/tmp/x.py"}'),
                     ToolCall(id="2", name="TodoWrite", arguments='{"todos": []}'),
                     ToolCall(id="3", name="Grep", arguments='{"regex": "x", "path": "/tmp"}'),
                 ],
@@ -240,7 +240,7 @@ class TestAgentLoop(unittest.TestCase):
                 ToolCall(
                     id="b2",
                     name="Read",
-                    arguments=json.dumps({"file_path": os.path.join(tmpdir, "x.txt")}),
+                    arguments=json.dumps({"path": os.path.join(tmpdir, "x.txt")}),
                 ),
             ]
             loop.pending = list(calls)
@@ -274,7 +274,7 @@ class TestAgentLoop(unittest.TestCase):
                 "",
                 [
                     agent_call("1", "alpha"),
-                    ToolCall(id="2", name="Read", arguments='{"file_path": "/tmp/x.py"}'),
+                    ToolCall(id="2", name="Read", arguments='{"path": "/tmp/x.py"}'),
                     agent_call("3", "beta"),
                 ],
             ),
@@ -333,7 +333,7 @@ class TestAgentLoop(unittest.TestCase):
             (
                 "",
                 [
-                    ToolCall(id="1", name="Read", arguments='{"file_path": "/tmp/a.py"}'),
+                    ToolCall(id="1", name="Read", arguments='{"path": "/tmp/a.py"}'),
                     ToolCall(id="2", name="TodoWrite", arguments='{"todos": []}'),
                 ],
             ),
@@ -393,9 +393,9 @@ class TestAgentLoop(unittest.TestCase):
             (
                 "",
                 [
-                    ToolCall(id="1", name="Read", arguments='{"file_path": "/tmp/a.py"}'),
+                    ToolCall(id="1", name="Read", arguments='{"path": "/tmp/a.py"}'),
                     ToolCall(id="2", name="Bash", arguments="not-json{{{"),
-                    ToolCall(id="3", name="Read", arguments='{"file_path": "/tmp/c.py"}'),
+                    ToolCall(id="3", name="Read", arguments='{"path": "/tmp/c.py"}'),
                     ToolCall(id="4", name="Read", arguments="[1, 2, 3]"),
                 ],
             ),
@@ -407,7 +407,7 @@ class TestAgentLoop(unittest.TestCase):
         read_args = [args for name, args in session.executed if name == "Read"]
         bash_args = [args for name, args in session.executed if name == "Bash"]
         self.assertEqual(
-            sorted(str(a["file_path"]) for a in read_args),
+            sorted(str(a["path"]) for a in read_args),
             ["/tmp/a.py", "/tmp/c.py"],
         )
         self.assertEqual(bash_args, [])
@@ -443,7 +443,7 @@ class TestAgentLoop(unittest.TestCase):
             (
                 "",
                 [
-                    ToolCall(id="1", name="Read", arguments='{"file_path": "/tmp/a.py"}'),
+                    ToolCall(id="1", name="Read", arguments='{"path": "/tmp/a.py"}'),
                     ToolCall(id="2", name="Bash", arguments='{"command": "echo hi"}'),
                     ToolCall(id="3", name="Grep", arguments='{"regex": "x", "path": "/tmp"}'),
                 ],
@@ -551,9 +551,9 @@ class TestAgentLoop(unittest.TestCase):
             (
                 "",
                 [
-                    ToolCall(id="1", name="Read", arguments='{"file_path": "/tmp/a.py"}'),
+                    ToolCall(id="1", name="Read", arguments='{"path": "/tmp/a.py"}'),
                     ToolCall(id="2", name="Bash", arguments='{"command": "echo hi"}'),
-                    ToolCall(id="3", name="Read", arguments='{"file_path": "/tmp/c.py"}'),
+                    ToolCall(id="3", name="Read", arguments='{"path": "/tmp/c.py"}'),
                 ],
             ),
             "done",
@@ -604,15 +604,12 @@ class TestAgentLoop(unittest.TestCase):
                             name="Write",
                             arguments=json.dumps(
                                 {
-                                    "path": tmpdir,
-                                    "filename": "blocked.txt",
+                                    "path": os.path.join(tmpdir, "blocked.txt"),
                                     "content": "should not land",
                                 }
                             ),
                         ),
-                        ToolCall(
-                            id="2", name="Read", arguments=json.dumps({"file_path": readable})
-                        ),
+                        ToolCall(id="2", name="Read", arguments=json.dumps({"path": readable})),
                     ],
                 ),
                 "done",
@@ -854,7 +851,7 @@ class TestAgentLoop(unittest.TestCase):
         """Once a compaction could not get below the trigger, the next
         tool rounds must not each compact again (it would double the
         requests and summarize every fresh tool result away)."""
-        tool_round = ("", [ToolCall(id="1", name="Read", arguments='{"file_path": "/tmp/x"}')])
+        tool_round = ("", [ToolCall(id="1", name="Read", arguments='{"path": "/tmp/x"}')])
         n = self._count_compactions([tool_round] * 5 + ["done"], [5.0])
         self.assertEqual(n, 1)
 
@@ -868,7 +865,7 @@ class TestAgentLoop(unittest.TestCase):
         trigger = config.CONTEXT_TRIGGER
         floor = trigger + 0.02
         half = floor + (1.0 - floor) / 2
-        tool_round = ("", [ToolCall(id="1", name="Read", arguments='{"file_path": "/tmp/x"}')])
+        tool_round = ("", [ToolCall(id="1", name="Read", arguments='{"path": "/tmp/x"}')])
         # WAIT 1: above the trigger -> compact; WAIT 2: still above it ->
         # send, floor recorded; WAIT 3: below floor + half the remaining
         # headroom -> no compaction; WAIT 4: grown past it -> compact again
@@ -912,7 +909,7 @@ class TestAgentLoop(unittest.TestCase):
         summary request per round forever.  Now a failed compaction sets
         the floor, so it is attempted once per genuine trigger crossing,
         not every round."""
-        tool_round = ("", [ToolCall(id="1", name="Read", arguments='{"file_path": "/tmp/x"}')])
+        tool_round = ("", [ToolCall(id="1", name="Read", arguments='{"path": "/tmp/x"}')])
         # ratio stays flat and above the trigger across every round
         n = self._count_failed_compactions([tool_round] * 5 + ["done"], [0.95])
         self.assertEqual(n, 1)
@@ -925,7 +922,7 @@ class TestAgentLoop(unittest.TestCase):
         # WAIT 1: 0.95 -> compact fails, floor 0.95;
         # WAIT 2: 0.96 (< 0.95 + 0.05/2 = 0.975) -> no retry;
         # WAIT 3: 0.99 -> grown past the floor -> compact again (fails);
-        tool_round = ("", [ToolCall(id="1", name="Read", arguments='{"file_path": "/tmp/x"}')])
+        tool_round = ("", [ToolCall(id="1", name="Read", arguments='{"path": "/tmp/x"}')])
         n = self._count_failed_compactions([tool_round] * 3 + ["done"], [0.95, 0.96, 0.99, 0.10])
         self.assertEqual(n, 2)
 
@@ -1158,7 +1155,7 @@ class TestAgentLoop(unittest.TestCase):
         session.stream = False
         with mock.patch("python_agent_harness.session.config.MAX_NUDGES", 1):
             session.client.script = [
-                ("", [ToolCall(id="1", name="Read", arguments='{"file_path": "/tmp/x.py"}')]),
+                ("", [ToolCall(id="1", name="Read", arguments='{"path": "/tmp/x.py"}')]),
                 "final answer",
                 "final answer",
             ]
@@ -1201,9 +1198,7 @@ class TestAgentLoop(unittest.TestCase):
                                             "type": "function",
                                             "function": {
                                                 "name": "Read",
-                                                "arguments": json.dumps(
-                                                    {"file_path": str(data_file)}
-                                                ),
+                                                "arguments": json.dumps({"path": str(data_file)}),
                                             },
                                         }
                                     ],
@@ -1384,7 +1379,7 @@ class TestAgentLoop(unittest.TestCase):
         session = RecordingSession()
         session.tools_enabled = True
         session.client.script = [
-            ("", [ToolCall(id="1", name="Read", arguments='{"file_path": "/tmp/x.py"}')]),
+            ("", [ToolCall(id="1", name="Read", arguments='{"path": "/tmp/x.py"}')]),
         ]
         session.cancel_event.set()
         loop = AgentLoop(session, messages=[Message(role="user", content="read it")])
@@ -1537,12 +1532,12 @@ class TestAgentLoop(unittest.TestCase):
 
         session.execute_tool = cancelling_execute
         session.client.script = [
-            ("", [ToolCall(id="1", name="Read", arguments='{"file_path": "/tmp/a.py"}')]),
+            ("", [ToolCall(id="1", name="Read", arguments='{"path": "/tmp/a.py"}')]),
             (
                 "",
                 [
-                    ToolCall(id="2", name="Read", arguments='{"file_path": "/tmp/b.py"}'),
-                    ToolCall(id="3", name="Read", arguments='{"file_path": "/tmp/c.py"}'),
+                    ToolCall(id="2", name="Read", arguments='{"path": "/tmp/b.py"}'),
+                    ToolCall(id="3", name="Read", arguments='{"path": "/tmp/c.py"}'),
                 ],
             ),
         ]
@@ -1583,9 +1578,9 @@ class TestAgentLoop(unittest.TestCase):
             (
                 "",
                 [
-                    ToolCall(id="1", name="Read", arguments='{"file_path": "/tmp/a.py"}'),
-                    ToolCall(id="2", name="Read", arguments='{"file_path": "/tmp/b.py"}'),
-                    ToolCall(id="3", name="Read", arguments='{"file_path": "/tmp/c.py"}'),
+                    ToolCall(id="1", name="Read", arguments='{"path": "/tmp/a.py"}'),
+                    ToolCall(id="2", name="Read", arguments='{"path": "/tmp/b.py"}'),
+                    ToolCall(id="3", name="Read", arguments='{"path": "/tmp/c.py"}'),
                 ],
             ),
         ]
@@ -1620,7 +1615,7 @@ class TestAgentLoop(unittest.TestCase):
 
         session.client = CancelAfterChat()
         session.client.script = [
-            ("", [ToolCall(id="1", name="Read", arguments='{"file_path": "/tmp/x.py"}')]),
+            ("", [ToolCall(id="1", name="Read", arguments='{"path": "/tmp/x.py"}')]),
         ]
         loop = AgentLoop(session, messages=[Message(role="user", content="read it")])
         self.assertIsNone(loop.run())
@@ -1830,8 +1825,8 @@ class TestRunBudgetsAndUsage(unittest.TestCase):
         explicit error (exit-code semantics for unattended drivers)."""
         session = RecordingSession()
         session.client.script = [
-            ("", [ToolCall(id="1", name="Read", arguments='{"file_path": "/tmp/x.py"}')]),
-            ("", [ToolCall(id="2", name="Read", arguments='{"file_path": "/tmp/x.py"}')]),
+            ("", [ToolCall(id="1", name="Read", arguments='{"path": "/tmp/x.py"}')]),
+            ("", [ToolCall(id="2", name="Read", arguments='{"path": "/tmp/x.py"}')]),
             ("final answer", None),
         ]
         notified: list[tuple[str, object]] = []
@@ -1856,7 +1851,7 @@ class TestRunBudgetsAndUsage(unittest.TestCase):
         session = RecordingSession()
         session.tools_enabled = False
         session.client.script = [
-            ("partial", [ToolCall(id="1", name="Read", arguments='{"file_path": "/tmp/x.py"}')]),
+            ("partial", [ToolCall(id="1", name="Read", arguments='{"path": "/tmp/x.py"}')]),
         ]
         loop = AgentLoop(
             session,
@@ -1872,7 +1867,7 @@ class TestRunBudgetsAndUsage(unittest.TestCase):
         wall-clock error instead of hanging."""
         session = RecordingSession()
         session.client.script = [
-            ("", [ToolCall(id="1", name="Read", arguments='{"file_path": "/tmp/x.py"}')]),
+            ("", [ToolCall(id="1", name="Read", arguments='{"path": "/tmp/x.py"}')]),
             "done",
         ]
         loop = AgentLoop(
@@ -1921,7 +1916,7 @@ class TestRunBudgetsAndUsage(unittest.TestCase):
             session.client.script = [
                 (
                     "working",
-                    [ToolCall(id="1", name="Read", arguments='{"file_path": "/tmp/x.py"}')],
+                    [ToolCall(id="1", name="Read", arguments='{"path": "/tmp/x.py"}')],
                 ),
                 "done",
             ]

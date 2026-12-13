@@ -39,7 +39,7 @@ class TestToolRounds(unittest.TestCase):
         session.cancel()
         loop = AgentLoop(session, messages=[Message(role="user", content="go")])
         loop.pending = [
-            ToolCall(id="1", name="Read", arguments='{"file_path": "/tmp/a.py"}'),
+            ToolCall(id="1", name="Read", arguments='{"path": "/tmp/a.py"}'),
             ToolCall(id="2", name="Bash", arguments='{"command": "echo hi"}'),
         ]
         loop._run_tool_round()
@@ -70,7 +70,7 @@ class TestToolRounds(unittest.TestCase):
             (
                 "",
                 [
-                    ToolCall(id="1", name="Read", arguments='{"file_path": "/tmp/a.py"}'),
+                    ToolCall(id="1", name="Read", arguments='{"path": "/tmp/a.py"}'),
                     ToolCall(id="2", name="Bash", arguments='{"command": "echo hi"}'),
                     ToolCall(id="3", name="Grep", arguments='{"regex": "x", "path": "/tmp"}'),
                 ],
@@ -109,9 +109,9 @@ class TestToolRounds(unittest.TestCase):
             (
                 "",
                 [
-                    ToolCall(id="1", name="Read", arguments='{"file_path": "/tmp/a.py"}'),
-                    ToolCall(id="2", name="Read", arguments='{"file_path": "/tmp/b.py"}'),
-                    ToolCall(id="3", name="Read", arguments='{"file_path": "/tmp/c.py"}'),
+                    ToolCall(id="1", name="Read", arguments='{"path": "/tmp/a.py"}'),
+                    ToolCall(id="2", name="Read", arguments='{"path": "/tmp/b.py"}'),
+                    ToolCall(id="3", name="Read", arguments='{"path": "/tmp/c.py"}'),
                 ],
             ),
         ]
@@ -163,7 +163,7 @@ class TestToolRounds(unittest.TestCase):
                 "",
                 [
                     ToolCall(id="s1", name="Bash", arguments='{"command": "echo hi"}'),
-                    ToolCall(id="s2", name="Read", arguments='{"file_path": "/tmp/x.py"}'),
+                    ToolCall(id="s2", name="Read", arguments='{"path": "/tmp/x.py"}'),
                 ],
             ),
             "sub done",
@@ -297,7 +297,7 @@ class TestToolResultImages(unittest.TestCase):
         session.client.script = [
             (
                 "",
-                [ToolCall(id="1", name="Read", arguments='{"file_path": "/tmp/a.py"}')],
+                [ToolCall(id="1", name="Read", arguments='{"path": "/tmp/a.py"}')],
             ),
             "done",
         ]
@@ -333,7 +333,7 @@ class TestToolResultImages(unittest.TestCase):
         session.client.script = [
             (
                 "",
-                [ToolCall(id="1", name="Read", arguments='{"file_path": "/tmp/a.py"}')],
+                [ToolCall(id="1", name="Read", arguments='{"path": "/tmp/a.py"}')],
             ),
             "done",
         ]
@@ -375,7 +375,7 @@ class TestToolResultImages(unittest.TestCase):
         session.supports_image_input = True
         session.tools_enabled = False
         session.client.script = [
-            ("", [ToolCall(id="1", name="Read", arguments='{"file_path": "/tmp/a.png"}')]),
+            ("", [ToolCall(id="1", name="Read", arguments='{"path": "/tmp/a.png"}')]),
             "done",
         ]
         img = ImagePart(data=b"png", media_type="image/png")
@@ -407,7 +407,7 @@ class TestToolResultImages(unittest.TestCase):
                 name, args, session.tool_ctx
             )
             session.client.script = [
-                ("", [ToolCall(id="1", name="Read", arguments=json.dumps({"file_path": path}))]),
+                ("", [ToolCall(id="1", name="Read", arguments=json.dumps({"path": path}))]),
                 "done",
             ]
             loop = AgentLoop(session, messages=[Message(role="user", content="check the render")])
@@ -443,7 +443,7 @@ class TestToolResultImages(unittest.TestCase):
                 name, args, session.tool_ctx
             )
             session.client.script = [
-                ("", [ToolCall(id="1", name="Read", arguments=json.dumps({"file_path": path}))]),
+                ("", [ToolCall(id="1", name="Read", arguments=json.dumps({"path": path}))]),
                 "done",
             ]
             loop = AgentLoop(session, messages=[Message(role="user", content="go")])
@@ -487,7 +487,7 @@ class TestToolResultImages(unittest.TestCase):
             (
                 "",
                 [
-                    ToolCall(id=i, name="Read", arguments=f'{{"file_path": "/tmp/{i}"}}')
+                    ToolCall(id=i, name="Read", arguments=f'{{"path": "/tmp/{i}"}}')
                     for i in ("1", "2", "3")
                 ],
             ),
@@ -620,7 +620,7 @@ class TestToolResultImages(unittest.TestCase):
             return pending
 
         bash = '{"command": "x"}'
-        read = '{"file_path": "/tmp/a"}'
+        read = '{"path": "/tmp/a"}'
         cases = {
             "sync": ([ToolCall(id="1", name="Bash", arguments=bash)], sync),
             "async": ([ToolCall(id="1", name="Bash", arguments=bash)], async_),
@@ -650,7 +650,7 @@ class TestToolResultImages(unittest.TestCase):
         from python_agent_harness.tools.base import ToolResult
 
         session, loop = self._image_round(
-            [ToolCall(id="1", name="Read", arguments='{"file_path": "/tmp/a"}')],
+            [ToolCall(id="1", name="Read", arguments='{"path": "/tmp/a"}')],
             lambda n, a, call_id=None: ToolResult(
                 "[image: image/png, 1 bytes]", [ImagePart(data=b"x")]
             ),
@@ -697,7 +697,7 @@ class TestToolResultImages(unittest.TestCase):
         from python_agent_harness.session import config as cfg
         from python_agent_harness.tools.base import ToolResult
 
-        read = '{"file_path": "/tmp/a"}'
+        read = '{"path": "/tmp/a"}'
         calls = [ToolCall(id=str(i), name="Read", arguments=read) for i in (1, 2, 3)]
 
         def execute(name, args, call_id=None):
@@ -726,7 +726,7 @@ class TestToolResultImages(unittest.TestCase):
         from python_agent_harness.tools.base import ToolResult
 
         def read(i):
-            return ToolCall(id=str(i), name="Read", arguments='{"file_path": "/tmp/a"}')
+            return ToolCall(id=str(i), name="Read", arguments='{"path": "/tmp/a"}')
 
         def execute(name, args, call_id=None):
             img = ImagePart(data=call_id.encode())
@@ -837,7 +837,7 @@ class TestToolResultImages(unittest.TestCase):
         from python_agent_harness.tools.base import ToolResult
 
         def read(i):
-            return ToolCall(id=str(i), name="Read", arguments='{"file_path": "/tmp/a"}')
+            return ToolCall(id=str(i), name="Read", arguments='{"path": "/tmp/a"}')
 
         def execute(name, args, call_id=None):
             return ToolResult(f"r{call_id}", [ImagePart(data=b"x"), ImagePart(data=b"y")])
@@ -886,7 +886,7 @@ class TestParallelReadonly(unittest.TestCase):
             (
                 "",
                 [
-                    ToolCall(id="1", name="Read", arguments='{"file_path": "/tmp/a.py"}'),
+                    ToolCall(id="1", name="Read", arguments='{"path": "/tmp/a.py"}'),
                     ToolCall(id="2", name="Grep", arguments='{"regex": "x", "path": "/tmp"}'),
                     ToolCall(id="3", name="Glob", arguments='{"pattern": "*.py"}'),
                 ],
@@ -920,7 +920,7 @@ class TestParallelReadonly(unittest.TestCase):
             (
                 "",
                 [
-                    ToolCall(id="1", name="Read", arguments='{"file_path": "/tmp/a.py"}'),
+                    ToolCall(id="1", name="Read", arguments='{"path": "/tmp/a.py"}'),
                     ToolCall(id="2", name="Bash", arguments='{"command": "echo hi"}'),
                     ToolCall(id="3", name="Grep", arguments='{"regex": "x", "path": "/tmp"}'),
                 ],
@@ -943,7 +943,7 @@ class TestParallelReadonly(unittest.TestCase):
         session.client.script = [
             (
                 "",
-                [ToolCall(id="1", name="Read", arguments='{"file_path": "/tmp/a.py"}')],
+                [ToolCall(id="1", name="Read", arguments='{"path": "/tmp/a.py"}')],
             ),
             "done",
         ]
@@ -961,7 +961,7 @@ class TestParallelReadonly(unittest.TestCase):
         session.cancel()
         loop = AgentLoop(session, messages=[Message(role="user", content="go")])
         loop.pending = [
-            ToolCall(id="1", name="Read", arguments='{"file_path": "/tmp/a.py"}'),
+            ToolCall(id="1", name="Read", arguments='{"path": "/tmp/a.py"}'),
             ToolCall(id="2", name="Grep", arguments='{"regex": "x", "path": "/tmp"}'),
         ]
         loop._run_tool_round()
@@ -981,7 +981,7 @@ class TestParallelReadonly(unittest.TestCase):
             (
                 "",
                 [
-                    ToolCall(id=str(i), name="Read", arguments='{"file_path": "/tmp/a.py"}')
+                    ToolCall(id=str(i), name="Read", arguments='{"path": "/tmp/a.py"}')
                     for i in range(n)
                 ],
             ),
