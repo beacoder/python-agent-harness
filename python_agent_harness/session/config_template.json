@@ -87,7 +87,7 @@
     }
   },
   "mcp": {
-    "_comment": "Optional MCP servers (requires: pip install -e '.[mcp]'). Each server's tools become agent tools named mcp__<server>__<tool>. Transports: stdio (spawn command+args, pass through env var names), streamable-http / sse (connect to url, optional headers). 'parallel: true' marks read-only servers whose tools may run concurrently; default is serial. 'timeout' bounds connects, discovery and calls (seconds).",
+    "_comment": "Optional MCP servers (requires: pip install -e '.[mcp]'). Each server's tools become agent tools named mcp__<server>__<tool>. Transports: stdio (spawn command+args; env is a list of variable names to pass through from this process, or an object of explicit name→value pairs for the server), streamable-http / sse (connect to url, optional headers). 'parallel: true' marks read-only servers whose tools may run concurrently; default is serial. 'timeout' bounds connects, discovery and calls (seconds).",
     "servers": {
       "example": {
         "_comment": "Example only — enabled: false keeps it from connecting. Set enabled: true and adjust command/args.",
@@ -98,6 +98,14 @@
         "parallel": false,
         "timeout": null,
         "enabled": false
+      },
+      "blender-mcp": {
+        "command": "uvx",
+        "args": ["mcp-for-blender"],
+        "env": {
+          "BLENDER_HOST": "localhost",
+          "BLENDER_PORT": "9876"
+        }
       }
     }
   }

@@ -23,7 +23,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))  # repo root
 
-from python_agent_harness.mcp.client import MCPUnavailableError, _StderrTee
+from python_agent_harness.mcp.client import MCPClient, MCPUnavailableError, _StderrTee
 from python_agent_harness.mcp.config import MCPConfig, MCPServerConfig
 from python_agent_harness.mcp.manager import (
     TEARDOWN_TIMEOUT,
@@ -82,6 +82,17 @@ class TestMCPConfig(unittest.TestCase):
         self.assertEqual(server.env, ["GITHUB_TOKEN"])
         self.assertTrue(server.enabled)
 
+    def test_from_dict_env_object_sets_values(self):
+        """Object-form `env` (the style other MCP clients use) carries
+        explicit values into the child environment; list-form stays
+        pass-through-by-name."""
+        cfg = MCPConfig.from_dict(
+            {"srv": {"command": "uvx", "args": ["srv"], "env": {"BLENDER_HOST": "localhost"}}}
+        )
+        server = cfg.servers["srv"]
+        self.assertEqual(server.env_values, {"BLENDER_HOST": "localhost"})
+        self.assertEqual(server.env, [])
+
     def test_from_dict_streamable_http(self):
         cfg = MCPConfig.from_dict(
             {
@@ -101,6 +112,13 @@ class TestMCPConfig(unittest.TestCase):
         self.assertTrue(server.parallel)
         self.assertEqual(server.timeout, 5)
         self.assertFalse(server.enabled)
+
+    def test_validate_rejects_non_list_or_object_env(self):
+        """A bare string would iterate into characters and pass through
+        nonsense names."""
+        for bad in ("GITHUB_TOKEN", 5, True):
+            with self.subTest(env=bad), self.assertRaisesRegex(ValueError, "env"):
+                MCPConfig.from_dict({"srv": {"command": "x", "env": bad}})
 
     def test_validate_stdio_requires_command(self):
         with self.assertRaises(ValueError):
@@ -667,15 +685,81 @@ class TestLoadMCPConfig(unittest.TestCase):
             os.unlink(path)
 
     def test_config_template_roundtrip(self):
-        """`config --init` template must parse, and its example server
-        must be disabled (never auto-connected)."""
+        """`config --init` template must parse, and its example servers
+        must be disabled (never auto-connected).  The blender-mcp example
+        doubles as the object-form `env` documentation, so pin it."""
         path = self.write_config(config.render_config_template("/tmp/x.json"))
         try:
             cfg = config.load_mcp_config(path)
             self.assertIn("example", cfg.servers)
             self.assertFalse(cfg.servers["example"].enabled)
+            blender = cfg.servers["blender-mcp"]
+            self.assertFalse(blender.enabled)
+            self.assertEqual(blender.command, "uvx")
+            self.assertEqual(blender.args, ["mcp-for-blender"])
+            self.assertEqual(
+                blender.env_values, {"BLENDER_HOST": "localhost", "BLENDER_PORT": "9876"}
+            )
         finally:
             os.unlink(path)
+
+    def test_object_env_from_config_file(self):
+        """The Claude-Desktop-style block survives config-file loading:
+        dict-valued `env` becomes explicit child-env values."""
+        path = self.write_config(
+            json.dumps(
+                {
+                    "mcp": {
+                        "servers": {
+                            "blender-mcp": {
+                                "command": "uvx",
+                                "args": ["mcp-for-blender"],
+                                "env": {"BLENDER_HOST": "localhost", "BLENDER_PORT": "9876"},
+                            }
+                        }
+                    }
+                }
+            )
+        )
+        try:
+            server = config.load_mcp_config(path).servers["blender-mcp"]
+            self.assertEqual(
+                server.env_values, {"BLENDER_HOST": "localhost", "BLENDER_PORT": "9876"}
+            )
+        finally:
+            os.unlink(path)
+
+
+class TestStdioEnvBuild(unittest.TestCase):
+    """MCPClient._stdio_env merges the two env sources: pass-through
+    names resolved from THIS process and explicit env_values from the
+    config (object-form `env`).  SDK-free."""
+
+    def test_passthrough_names_resolved_from_process(self):
+        with mock.patch.dict(os.environ, {"SECRET": "v"}):
+            client = MCPClient(MCPServerConfig(name="s", command="x", env=["SECRET", "ABSENT"]))
+            self.assertEqual(client._stdio_env(), {"SECRET": "v"})
+
+    def test_values_win_over_passthrough(self):
+        """Explicit config values take precedence on a name collision."""
+        with mock.patch.dict(os.environ, {"SECRET": "from-process"}):
+            client = MCPClient(
+                MCPServerConfig(
+                    name="s", command="x", env=["SECRET"], env_values={"SECRET": "from-config"}
+                )
+            )
+            self.assertEqual(client._stdio_env(), {"SECRET": "from-config"})
+
+    def test_values_only(self):
+        client = MCPClient(
+            MCPServerConfig(name="s", command="x", env_values={"BLENDER_HOST": "localhost"})
+        )
+        self.assertEqual(client._stdio_env(), {"BLENDER_HOST": "localhost"})
+
+    def test_empty_env_returns_none(self):
+        """None (not {}) is what the SDK expects for "no extra variables"."""
+        client = MCPClient(MCPServerConfig(name="s", command="x"))
+        self.assertIsNone(client._stdio_env())
 
 
 class TestSDKUnavailable(unittest.TestCase):

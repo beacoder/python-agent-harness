@@ -9,7 +9,8 @@ Transports (per the MCP spec):
 
 - ``stdio``: spawn ``command`` with ``args`` as a subprocess; ``env``
   lists environment variable names passed through from the harness
-  process (e.g. ``["GITHUB_TOKEN"]``).
+  process (e.g. ``["GITHUB_TOKEN"]``) or maps variables to explicit
+  values set in the child's environment (``{"BLENDER_HOST": "..."}``).
 - ``streamable-http``: connect to ``url``; ``headers`` (e.g.
   Authorization) are sent with every request.  The direction to target
   for new remote deployments.
@@ -52,6 +53,9 @@ class MCPServerConfig:
     command: str | None = None
     args: list[str] = field(default_factory=list)
     env: list[str] = field(default_factory=list)
+    # Explicit values set in the child's environment (object-form `env`).
+    # Unlike `env`, these do not come from the harness process.
+    env_values: dict[str, str] = field(default_factory=dict)
     url: str | None = None
     headers: dict[str, str] = field(default_factory=dict)
     parallel: bool = False
@@ -125,12 +129,29 @@ class MCPConfig:
         for name, raw in (data or {}).items():
             if not isinstance(raw, dict):
                 raise ValueError(f"MCP server {name!r}: expected an object")
+            # `env` is either a list of names passed through from the harness
+            # process or an object of explicit name→value pairs.
+            env_names: list[str] = []
+            env_values: dict[str, str] = {}
+            raw_env = raw.get("env")
+            if isinstance(raw_env, Mapping):
+                env_values = {str(k): str(v) for k, v in raw_env.items()}
+            elif isinstance(raw_env, list):
+                env_names = [str(e) for e in raw_env]
+            elif raw_env is not None:
+                # A bare string would otherwise iterate into characters and
+                # pass through nonsense names.
+                raise ValueError(
+                    f"MCP server {name!r}: `env` must be a list of variable names "
+                    f"or an object of name→value pairs"
+                )
             server = MCPServerConfig(
                 name=name,
                 transport=str(raw.get("transport", "stdio")),
                 command=raw.get("command"),
                 args=[str(a) for a in (raw.get("args") or [])],
-                env=[str(e) for e in (raw.get("env") or [])],
+                env=env_names,
+                env_values=env_values,
                 url=raw.get("url"),
                 headers={str(k): str(v) for k, v in (raw.get("headers") or {}).items()},
                 parallel=bool(raw.get("parallel", False)),

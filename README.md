@@ -167,7 +167,7 @@ All LLM settings live in `~/.config/python-agent-harness/config.json` (`C:\Users
 - **`paths.context_paths` / `paths.skill_paths`** — locations for context files and skills. Default: project-local `contexts/` and `skills/`.
 - **`paths.agent_paths` / `paths.command_paths`** — extra directories for custom agents and slash commands, **merged** on top of the bundled `prompts/agents/` and `prompts/commands/`: a same-named configured file wins, everything else stays available. (`context_paths`/`skill_paths` instead *replace* the project-local default.)
 - **Every `paths.*` value is a single path or a list of paths** — absolute paths and `~` supported. With a list, all directories are used and an earlier one wins over a later one for the same name.
-- **`mcp.servers`** — MCP server config (requires `[mcp]` extra). Each supports `transport`, `command`, `args`, `env`, `url`, `headers`, `parallel`, `timeout`, `enabled`.
+- **`mcp.servers`** — MCP server config (requires `[mcp]` extra). Each supports `transport`, `command`, `args`, `env`, `url`, `headers`, `parallel`, `timeout`, `enabled`. `env` takes either a list of variable names passed through from the harness process (`"env": ["GITHUB_TOKEN"]`) or an object of explicit values set in the server's environment (`"env": {"BLENDER_HOST": "localhost"}`).
 - **`headless` / `serve`** — optional budget limits: `max_rounds` (LLM rounds) and `timeout` (wall-clock seconds). `--max-rounds` / `--timeout` override per call; `<= 0` or `null` disables. Unset = unlimited.
 - **`hooks`** — shell-command hooks; see [Hooks](#hooks).
 - **Precedence** — code defaults < config file < `OPENAI_*` env vars. Sub-agents also support `OPENAI_SUBAGENT_*` (`_BASE_URL`, `_API_KEY`, `_MODEL`).

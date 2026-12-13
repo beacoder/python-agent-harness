@@ -171,6 +171,21 @@ class MCPClient:
     async def __aexit__(self, *exc: Any) -> None:
         await self.close()
 
+    def _stdio_env(self) -> dict[str, str] | None:
+        """Child environment for the stdio transport.
+
+        Two sources merge here: ``env`` names are resolved against THIS
+        process (pass-through — the config never carries secret values),
+        and ``env_values`` (object-form ``env``) go to the child verbatim,
+        winning on collisions.  ``None`` when empty, which is what the SDK
+        expects for "no extra variables" (it merges its own safe default
+        set either way).
+        """
+        cfg = self.config
+        env = {name: os.environ[name] for name in cfg.env if name in os.environ}
+        env.update(cfg.env_values)
+        return env or None
+
     def _transport(self) -> Any:
         """Build the SDK transport for this server's config."""
         cfg = self.config
@@ -181,9 +196,7 @@ class MCPClient:
         if cfg.transport == "stdio":
             # command is validated non-None by MCPServerConfig.validate
             assert cfg.command is not None
-            env = None
-            if cfg.env:
-                env = {name: os.environ[name] for name in cfg.env if name in os.environ}
+            env = self._stdio_env()
             # sys.stderr is resolved per connect: the TUI may have swapped it
             if self._errlog is not None:
                 self._errlog.close()  # reconnect: retire the previous sink
