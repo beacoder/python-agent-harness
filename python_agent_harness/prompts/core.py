@@ -247,7 +247,7 @@ def load_agent_prompt(
 ) -> str | None:
     """Load an opencode-style agent prompt file, or None if unavailable.
 
-    Strips the YAML frontmatter header (name/description/tools) since
+    Strips the YAML frontmatter header (name/description/exclude_tools) since
     that metadata isn't part of the prompt text, then injects the tool
     guidance (tool-usage-policy fragment, per-tool instruction blocks,
     skills listing — see ``inject_tool_guidance``) so switching profiles
