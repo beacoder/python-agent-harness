@@ -54,6 +54,12 @@ def _require_sdk() -> None:
         )
 
 
+def _suppress_oserror(fn: Any, fd: int) -> None:
+    """Close FD, swallowing OSError (EBADF when the fd was already closed)."""
+    with contextlib.suppress(OSError):
+        fn(fd)
+
+
 class _StderrTee:
     """Mirrors a stdio server's stderr and keeps its tail.
 
@@ -129,17 +135,30 @@ class _StderrTee:
         closed only once the thread has exited: closing it under a blocked
         ``os.read`` frees the descriptor while the syscall still holds it, and
         a surviving writer (a grandchild that outlived teardown) can keep the
-        thread blocked indefinitely.  In that rare case the fd is left to the
-        daemon thread rather than risk a reused descriptor.
+        thread blocked indefinitely.  In that rare case the fd is force-closed
+        in a background daemon thread: on Windows ``os.close()`` on an fd
+        being read by another thread can itself block, so doing it in a daemon
+        thread avoids wedging the caller.  Pipe handles are scarce on Windows
+        (per-process limit ~512), so a session connecting/disconnecting many
+        MCP servers could exhaust handles if abandoned fds accumulate.  The
+        drain thread's next ``os.read`` gets ``OSError`` (EBADF) and exits.
         """
         self.release()
         if self._thread.is_alive():
             self._thread.join(timeout=1.0)
-        if not self._thread.is_alive():
-            fd, self._read_fd = self._read_fd, -1
-            if fd >= 0:
+        fd, self._read_fd = self._read_fd, -1
+        if fd >= 0:
+            if not self._thread.is_alive():
                 with contextlib.suppress(OSError):
                     os.close(fd)
+            else:
+                # Thread still blocked on os.read: close in a daemon thread
+                # so a blocking os.close (Windows) does not wedge the caller.
+                threading.Thread(
+                    target=lambda: _suppress_oserror(os.close, fd),
+                    daemon=True,
+                    name="mcp-stderr-cleanup",
+                ).start()
 
 
 class MCPClient:

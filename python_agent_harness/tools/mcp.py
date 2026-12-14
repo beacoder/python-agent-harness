@@ -25,8 +25,12 @@ from __future__ import annotations
 
 import base64
 import binascii
+import contextlib
 import json
+import queue
 import threading
+import time
+from collections.abc import Callable
 from typing import Any
 
 from ..core.models import ContentPart, ImagePart
@@ -38,6 +42,47 @@ MCP_PREFIX = "mcp__"
 
 # one image size limit for every image source (Read, MCP)
 MCP_MAX_IMAGE_BYTES = MAX_IMAGE_SIZE
+
+# Per server, not global, so a wedged server cannot starve healthy ones.
+MCP_MAX_PARALLEL_THREADS = 8
+
+
+class _DaemonPool:
+    """Bounded daemon workers: ThreadPoolExecutor joins at exit, so a wedged call would hang it."""
+
+    def __init__(self, size: int, name: str) -> None:
+        self._size = size
+        self._name = name
+        self._queue: queue.SimpleQueue[Callable[[], None]] = queue.SimpleQueue()
+        self._lock = threading.Lock()
+        self._workers = 0
+
+    def submit(self, fn: Callable[[], None]) -> None:
+        self._queue.put(fn)
+        with self._lock:
+            if self._workers < self._size:
+                self._workers += 1
+                threading.Thread(
+                    target=self._work, daemon=True, name=f"{self._name}-{self._workers}"
+                ).start()
+
+    def _work(self) -> None:
+        while True:
+            fn = self._queue.get()
+            with contextlib.suppress(Exception):  # a job error must not kill the worker
+                fn()
+
+
+_pools: dict[str, _DaemonPool] = {}
+_pools_lock = threading.Lock()
+
+
+def _pool_for(server: str) -> _DaemonPool:
+    with _pools_lock:
+        pool = _pools.get(server)
+        if pool is None:
+            pool = _pools[server] = _DaemonPool(MCP_MAX_PARALLEL_THREADS, f"mcp-{server}")
+        return pool
 
 
 def mcp_tool_name(server: str, tool: str) -> str:
@@ -191,6 +236,21 @@ def _render_resource(resource: dict[str, Any]) -> str:
     return f"[resource {uri}]"
 
 
+def _deliver_result(
+    pending: PendingToolResult,
+    tool: MCPTool,
+    args: dict[str, Any],
+    ctx: ToolContext | None,
+    deadline: float | None,
+) -> None:
+    """Run TOOL._execute on a pool worker; always delivers, or the waiter hangs."""
+    try:
+        result = tool._execute(args, ctx, deadline=deadline)
+    except Exception as e:  # noqa: BLE001 - errors become tool results
+        result = f"Error: tool {tool.name} failed — {e}"
+    pending.deliver(result)
+
+
 class MCPTool(Tool):
     """A tool exposed by an MCP server, namespaced ``mcp__<server>__<tool>``.
 
@@ -214,35 +274,53 @@ class MCPTool(Tool):
         self._timeout = timeout
         self.name = mcp_tool_name(spec.server, spec.name)
         self.description = spec.description or f"MCP tool {spec.name} (server {spec.server})"
-        schema = spec.input_schema if isinstance(spec.input_schema, dict) else {}
-        self.parameters = _schema_from_input(schema)
+        self._input_schema = spec.input_schema if isinstance(spec.input_schema, dict) else {}
+        self.parameters = _schema_from_input(self._input_schema)
 
     def run(self, args: dict[str, Any], ctx: ToolContext) -> str | PendingToolResult:
+        validation_error = _validate_args(self.name, args, self._input_schema)
+        if validation_error is not None:
+            return validation_error
         if not self._parallel:
             return self._execute(args, ctx)
         pending = PendingToolResult()
-        threading.Thread(
-            target=lambda: pending.deliver(self._execute(args, ctx)),
-            daemon=True,
-        ).start()
+        # deadline starts at submit: time queued behind other calls counts
+        deadline = time.monotonic() + self._timeout if self._timeout is not None else None
+        _pool_for(self.server_name).submit(
+            lambda: _deliver_result(pending, self, args, ctx, deadline)
+        )
         return pending
 
-    def _execute(self, args: dict[str, Any], ctx: ToolContext | None) -> str:
-        # The session's cancel event is polled by the manager while the
-        # SDK call is in flight, so Ctrl-C unblocks a hung server call
-        # instead of wedging the loop thread (serial) or the background
-        # worker (parallel).
-        cancel_check = None
-        if ctx is not None:
-            event = ctx.cancel_event
-            if event is not None and hasattr(event, "is_set"):
-                cancel_check = event.is_set
+    def _execute(
+        self, args: dict[str, Any], ctx: ToolContext | None, *, deadline: float | None = None
+    ) -> str:
         try:
+            # The session's cancel event is polled by the manager while the
+            # SDK call is in flight, so Ctrl-C unblocks a hung server call
+            # instead of wedging the loop thread (serial) or the background
+            # worker (parallel).
+            cancel_check = None
+            if ctx is not None:
+                event = ctx.cancel_event
+                if event is not None and hasattr(event, "is_set"):
+                    cancel_check = event.is_set
+            # a call queued behind a Ctrl-C must not reach the server
+            if cancel_check is not None and cancel_check():
+                return f"Error: tool {self.name} failed — MCP call cancelled"
+            timeout = self._timeout
+            if deadline is not None:
+                timeout = deadline - time.monotonic()
+                if timeout <= 0:
+                    return (
+                        f"Error: tool {self.name} failed — MCP call timed out after "
+                        f"{self._timeout}s while queued behind other calls to server "
+                        f"{self.server_name!r}"
+                    )
             result = self._manager.call_tool(
                 self.server_name,
                 self.mcp_name,
                 args or {},
-                timeout=self._timeout,
+                timeout=timeout,
                 cancel_check=cancel_check,
             )
             # inside the try: in parallel mode an exception here would
@@ -250,6 +328,65 @@ class MCPTool(Tool):
             return normalize_mcp_result(result)
         except Exception as e:  # noqa: BLE001 - errors become tool results
             return f"Error: tool {self.name} failed — {e}"
+
+
+def _validate_args(tool_name: str, args: dict[str, Any], schema: dict[str, Any]) -> str | None:
+    """Reject args whose JSON type clearly contradicts SCHEMA; ToolRunner checks required.
+
+    Lenient where servers coerce (optional nulls, integral floats, strings for scalars).
+    """
+    properties = schema.get("properties")
+    if not isinstance(properties, dict) or not isinstance(args, dict):
+        return None
+    required = schema.get("required")
+    required_set = set(required) if isinstance(required, list) else set()
+    for field, value in args.items():
+        prop = properties.get(field)
+        if not isinstance(prop, dict):
+            continue
+        expected = prop.get("type")
+        if isinstance(expected, str):
+            expected = [expected]
+        if not isinstance(expected, list) or not expected:
+            continue
+        if value is None and field not in required_set:
+            continue
+        if not any(_matches_json_type(value, t) for t in expected):
+            shown = expected[0] if len(expected) == 1 else " | ".join(map(str, expected))
+            return (
+                f"Error: tool {tool_name} failed — parameter {field!r} expects "
+                f"type {shown}, got {type(value).__name__}"
+            )
+    return None
+
+
+_JSON_TYPE_MAP: dict[str, tuple[type, ...]] = {
+    "string": (str,),
+    "integer": (int,),
+    "number": (int, float),
+    "boolean": (bool,),
+    "array": (list, tuple),
+    "object": (dict,),
+    "null": (type(None),),
+}
+
+# lax servers (e.g. pydantic) coerce "5" / "true" for these
+_STRING_COERCIBLE = frozenset({"integer", "number", "boolean"})
+
+
+def _matches_json_type(value: Any, expected: Any) -> bool:
+    """Whether VALUE may satisfy the JSON schema type EXPECTED; unknown types pass."""
+    types = _JSON_TYPE_MAP.get(expected) if isinstance(expected, str) else None
+    if types is None:
+        return True
+    if isinstance(value, str) and expected in _STRING_COERCIBLE:
+        return True
+    # bool subclasses int, but is never a JSON integer/number
+    if expected in ("integer", "number") and isinstance(value, bool):
+        return False
+    if expected == "integer" and isinstance(value, float):
+        return value.is_integer()
+    return isinstance(value, types)
 
 
 def _schema_from_input(schema: dict[str, Any]) -> dict[str, Any]:

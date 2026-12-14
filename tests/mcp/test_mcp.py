@@ -13,8 +13,10 @@ import base64
 import io
 import json
 import os
+import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -35,6 +37,7 @@ from python_agent_harness.mcp.manager import (
 )
 from python_agent_harness.session import config
 from python_agent_harness.session.session import Session
+from python_agent_harness.tools import mcp as mcp_mod
 from python_agent_harness.tools.base import PendingToolResult, ToolResult
 from python_agent_harness.tools.mcp import (
     MCPTool,
@@ -570,12 +573,12 @@ class TestMCPTool(unittest.TestCase):
             results={"search": {"content": [{"type": "text", "text": "boom"}], "is_error": True}}
         )
         tool = MCPTool(self.spec(), manager)
-        self.assertTrue(tool.run({}, None).startswith("Error:"))
+        self.assertTrue(tool.run({"q": "x"}, None).startswith("Error:"))
 
     def test_run_contains_connection_error(self):
         manager = _FakeManager(errors={"search": ConnectionError("connection refused")})
         tool = MCPTool(self.spec(), manager)
-        result = tool.run({}, None)
+        result = tool.run({"q": "x"}, None)
         self.assertTrue(result.startswith("Error: tool mcp__github__search failed"), result)
         self.assertIn("connection refused", result)
 
@@ -586,7 +589,7 @@ class TestMCPTool(unittest.TestCase):
 
         tool = MCPTool(self.spec(), _FakeManager(), parallel=True)
         with mock.patch.object(mcp_mod, "normalize_mcp_result", side_effect=TypeError("bad")):
-            pending = tool.run({}, None)
+            pending = tool.run({"q": "x"}, None)
             self.assertIsInstance(pending, PendingToolResult)
             self.assertTrue(pending._event.wait(5), "deliver() was never called")
         result = pending.wait()
@@ -598,18 +601,70 @@ class TestMCPTool(unittest.TestCase):
             results={"search": {"content": [{"type": "text", "text": "ok"}], "is_error": False}}
         )
         tool = MCPTool(self.spec(), manager, parallel=True)
-        result = tool.run({}, None)
+        result = tool.run({"q": "x"}, None)
         self.assertIsInstance(result, PendingToolResult)
         self.assertEqual(result.wait(), "ok")
 
     def test_run_parallel_error_contained(self):
         manager = _FakeManager(errors={"search": TimeoutError("timed out after 5s")})
         tool = MCPTool(self.spec(), manager, parallel=True)
-        result = tool.run({}, None)
+        result = tool.run({"q": "x"}, None)
         self.assertIsInstance(result, PendingToolResult)
         text = result.wait()
         self.assertTrue(text.startswith("Error: tool mcp__github__search failed"), text)
         self.assertIn("timed out", text)
+
+    def test_run_wrong_type_returns_error(self):
+        """Validation rejects a parameter whose type does not match the schema."""
+        tool = MCPTool(self.spec(), _FakeManager())
+        result = tool.run({"q": 123}, None)
+        self.assertIsInstance(result, str)
+        self.assertIn("expects type string", result)
+
+    def _typed_tool(self, prop: dict, required: bool = False) -> tuple[MCPTool, _FakeManager]:
+        schema: dict = {"type": "object", "properties": {"x": prop}}
+        if required:
+            schema["required"] = ["x"]
+        manager = _FakeManager()
+        return MCPTool(MCPToolSpec("s", "t", "d", schema), manager), manager
+
+    def test_validation_accepts_type_list(self):
+        tool, manager = self._typed_tool({"type": ["string", "null"]})
+        tool.run({"x": "a"}, None)
+        tool.run({"x": None}, None)
+        self.assertEqual(len(manager.calls), 2)
+        result = tool.run({"x": [1]}, None)
+        self.assertIn("expects type string | null", result)
+        self.assertEqual(len(manager.calls), 2)
+
+    def test_validation_lets_null_through_for_optional_field(self):
+        tool, manager = self._typed_tool({"type": "string"})
+        tool.run({"x": None}, None)
+        self.assertEqual(len(manager.calls), 1)
+
+    def test_validation_rejects_null_for_required_field(self):
+        tool, manager = self._typed_tool({"type": "string"}, required=True)
+        self.assertIn("expects type string", tool.run({"x": None}, None))
+        self.assertEqual(manager.calls, [])
+
+    def test_validation_integer_accepts_integral_float_only(self):
+        tool, manager = self._typed_tool({"type": "integer"})
+        tool.run({"x": 5.0}, None)
+        self.assertEqual(len(manager.calls), 1)
+        self.assertIn("expects type integer", tool.run({"x": 5.5}, None))
+        self.assertIn("expects type integer", tool.run({"x": True}, None))
+
+    def test_validation_leaves_string_coercion_to_server(self):
+        for json_type in ("integer", "number", "boolean"):
+            tool, manager = self._typed_tool({"type": json_type})
+            tool.run({"x": "5"}, None)
+            self.assertEqual(len(manager.calls), 1, json_type)
+
+    def test_validation_rejects_string_for_structural_types(self):
+        for json_type in ("array", "object"):
+            tool, manager = self._typed_tool({"type": json_type})
+            self.assertIn(f"expects type {json_type}", tool.run({"x": "[]"}, None))
+            self.assertEqual(manager.calls, [])
 
     def test_mcp_tool_name_helper(self):
         self.assertEqual(mcp_tool_name("github", "search"), "mcp__github__search")
@@ -977,6 +1032,146 @@ class TestMCPToolCallTimeout(unittest.TestCase):
         self.assertEqual(manager.calls, [("s", "echo", {})])
 
 
+class _BlockingManager:
+    """call_tool blocks on server "slow" until released; other servers answer at once."""
+
+    def __init__(self) -> None:
+        self.release = threading.Event()
+        self.calls: list[tuple[str, float | None]] = []
+        self.lock = threading.Lock()
+
+    def call_tool(self, server, tool, arguments, timeout=None, cancel_check=None) -> dict:
+        with self.lock:
+            self.calls.append((server, timeout))
+        if server.startswith("slow"):
+            self.release.wait(10)
+        return {"content": [{"type": "text", "text": server}], "is_error": False}
+
+
+class _Ctx:
+    def __init__(self, cancel_event=None) -> None:
+        self.cancel_event = cancel_event
+
+
+class TestMCPParallelPool(unittest.TestCase):
+    """Background MCP calls: bounded per server, daemon workers, deadline
+    and cancel checks, guaranteed delivery."""
+
+    def setUp(self) -> None:
+        # fresh pools per test so a small patched cap takes effect
+        self._saved = dict(mcp_mod._pools)
+        mcp_mod._pools.clear()
+
+    def tearDown(self) -> None:
+        mcp_mod._pools.clear()
+        mcp_mod._pools.update(self._saved)
+
+    def tool(self, server: str, manager, timeout: float | None = None) -> MCPTool:
+        return MCPTool(MCPToolSpec(server, "t", "d", {}), manager, parallel=True, timeout=timeout)
+
+    def test_threads_bounded_per_server(self):
+        manager = _BlockingManager()
+        server = "slow-bounded"  # unique: workers of other tests' pools outlive them
+        tool = self.tool(server, manager)
+        try:
+            pendings = [tool.run({}, None) for _ in range(20)]
+            time.sleep(0.3)
+            names = [t.name for t in threading.enumerate() if t.name.startswith(f"mcp-{server}-")]
+            self.assertEqual(len(names), mcp_mod.MCP_MAX_PARALLEL_THREADS)
+            self.assertEqual(len(manager.calls), mcp_mod.MCP_MAX_PARALLEL_THREADS)
+        finally:
+            manager.release.set()
+        self.assertEqual([p.wait() for p in pendings], [server] * 20)
+
+    def test_wedged_server_does_not_block_other_servers(self):
+        manager = _BlockingManager()
+        slow = self.tool("slow", manager)
+        try:
+            for _ in range(mcp_mod.MCP_MAX_PARALLEL_THREADS + 2):
+                slow.run({}, None)
+            fast = self.tool("fast", manager).run({}, None)
+            self.assertTrue(fast._event.wait(2), "healthy server starved by a wedged one")
+            self.assertEqual(fast.wait(), "fast")
+        finally:
+            manager.release.set()
+
+    def test_queue_time_counts_against_timeout(self):
+        manager = _BlockingManager()
+        with mock.patch.object(mcp_mod, "MCP_MAX_PARALLEL_THREADS", 1):
+            tool = self.tool("slow", manager, timeout=0.2)
+            first = tool.run({}, None)
+            queued = tool.run({}, None)
+            time.sleep(0.4)
+            manager.release.set()
+            self.assertEqual(first.wait(), "slow")
+            result = queued.wait()
+        self.assertIn("timed out after 0.2s while queued", result)
+        self.assertEqual(len(manager.calls), 1)  # the queued call never reached the server
+        self.assertLessEqual(manager.calls[0][1], 0.2)
+
+    def test_remaining_timeout_passed_to_manager(self):
+        manager = _BlockingManager()
+        manager.release.set()
+        self.tool("s", manager, timeout=5.0).run({}, None).wait()
+        ((_, timeout),) = manager.calls
+        self.assertGreater(timeout, 4.0)
+        self.assertLessEqual(timeout, 5.0)
+
+    def test_cancelled_before_start_skips_server(self):
+        manager = _BlockingManager()
+        event = threading.Event()
+        event.set()
+        result = self.tool("s", manager).run({}, _Ctx(event)).wait()
+        self.assertIn("MCP call cancelled", result)
+        self.assertEqual(manager.calls, [])
+
+    def test_serial_cancelled_before_start_skips_server(self):
+        manager = _BlockingManager()
+        event = threading.Event()
+        event.set()
+        tool = MCPTool(MCPToolSpec("s", "t", "d", {}), manager)
+        self.assertIn("MCP call cancelled", tool.run({}, _Ctx(event)))
+        self.assertEqual(manager.calls, [])
+
+    def test_error_reading_ctx_is_delivered(self):
+        class BadCtx:
+            @property
+            def cancel_event(self):
+                raise RuntimeError("no session")
+
+        pending = self.tool("s", _BlockingManager()).run({}, BadCtx())
+        self.assertTrue(pending._event.wait(2), "deliver() was never called")
+        self.assertIn("no session", pending.wait())
+
+    def test_error_escaping_execute_is_delivered(self):
+        tool = self.tool("s", _BlockingManager())
+        with mock.patch.object(MCPTool, "_execute", side_effect=RuntimeError("boom")):
+            pending = tool.run({}, None)
+            self.assertTrue(pending._event.wait(2), "deliver() was never called")
+        self.assertEqual(pending.wait(), "Error: tool mcp__s__t failed — boom")
+
+    def test_worker_survives_failing_job(self):
+        pool = mcp_mod._DaemonPool(1, "mcp-test")
+        done = threading.Event()
+        pool.submit(lambda: 1 / 0)
+        pool.submit(done.set)
+        self.assertTrue(done.wait(2))
+
+    def test_wedged_call_does_not_block_interpreter_exit(self):
+        code = (
+            "import threading\n"
+            "from python_agent_harness.tools import mcp\n"
+            "mcp._pool_for('s').submit(threading.Event().wait)\n"
+        )
+        repo = str(Path(__file__).resolve().parents[2])
+        start = time.monotonic()
+        proc = subprocess.run(
+            [sys.executable, "-c", code], cwd=repo, timeout=30, capture_output=True, text=True
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertLess(time.monotonic() - start, 15)
+
+
 class TestConnectFailureCleanup(unittest.TestCase):
     """A failed connect must close the MCP client: connect() may have
     spawned the server process / opened an HTTP session before failing,
@@ -1235,16 +1430,17 @@ class TestStderrTee(unittest.TestCase):
 
     def test_close_leaves_the_read_end_to_a_surviving_writer(self):
         """A writer that outlives teardown (a grandchild) keeps the drain
-        thread blocked; close() must not yank the fd out from under it."""
+        thread blocked; close() force-closes the read fd after the grace
+        period so the descriptor is reclaimed (Windows handle scarcity)."""
         tee = _StderrTee(None)
         keepalive = os.dup(tee.fileno())  # stands in for the child's pipe end
         try:
             os.write(keepalive, b"late\n")
-            tee.close()  # no EOF yet: read end must stay open
+            tee.close()  # no EOF yet: read fd is force-closed after grace
             self.assertEqual(tee.tail(), "late")
         finally:
             os.close(keepalive)
-            tee.close()  # EOF now possible: the drain exits and the fd closes
+            tee.close()  # idempotent
         self.assertEqual(tee.tail(), "late")
 
 
