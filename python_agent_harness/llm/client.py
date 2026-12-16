@@ -33,6 +33,7 @@ from ..core.models import (
     Usage,
     api_safe,
     extract_reasoning_field,
+    new_tool_call_id,
 )
 from ..session import config
 
@@ -1042,7 +1043,9 @@ class Client:
         if tc_index:
             tool_calls = [
                 ToolCall(
-                    id=tc_index[i]["id"] or f"call_{i}",
+                    # random, not "call_{i}": session._tool_diffs is keyed by id
+                    # across concurrent loops
+                    id=tc_index[i]["id"] or new_tool_call_id(),
                     name=tc_index[i]["name"],
                     arguments=tc_index[i]["arguments"] or "{}",
                 )

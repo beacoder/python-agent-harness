@@ -482,12 +482,13 @@ class TestBashInternals(unittest.TestCase):
         from python_agent_harness.tools.bash import Bash
 
         sess = FakeSession()
-        with mock.patch.object(bash_mod, "BASH_TIMEOUT_SILENCE", 0.5):
+        # startup and reader stalls count as silence; the ~3 s run must exceed the timeout
+        with mock.patch.object(bash_mod, "BASH_TIMEOUT_SILENCE", 1.5):
             result = Bash().run(
                 {
                     "command": (
                         f'{sys.executable} -c "import sys,time; '
-                        '[print(i, flush=True) or time.sleep(0.05) for i in range(40)]"'
+                        '[print(i, flush=True) or time.sleep(0.05) for i in range(60)]"'
                     )
                 },
                 ToolContext(sess),
@@ -495,7 +496,7 @@ class TestBashInternals(unittest.TestCase):
             out = result.wait()
         self.assertNotIn("timed out", out)
         self.assertIn("Exit code: 0", out)
-        self.assertIn("39", out)  # full output delivered
+        self.assertIn("59", out)  # full output delivered
 
     def test_max_timeout_cap_fires_despite_output(self):
         """BASH_TIMEOUT_MAX is an absolute ceiling: it fires even while

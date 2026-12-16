@@ -43,7 +43,7 @@ from ..llm.client import LLMClient
 from ..session import config
 from ..tools.base import PendingToolResult, Registry
 from .context_manager import ContextManager
-from .models import Message, ToolCall, display_args
+from .models import Message, ToolCall, display_args, ensure_unique_tool_call_ids
 from .token_estimator import context_window_for, estimate_payload_tokens
 from .tool_runner import (
     NIL_RESULT_PLACEHOLDER,  # noqa: F401  (re-exported for backward compat)
@@ -711,6 +711,7 @@ class AgentLoop:
         # always append, even when empty, to maintain role alternation:
         # a missing assistant message before a nudge creates consecutive
         # user messages, which some APIs reject with a 400 error.
+        ensure_unique_tool_call_ids(assistant, self.messages)
         self.messages.append(assistant)
         if (
             (assistant.text().strip() or assistant.tool_calls)

@@ -1107,7 +1107,8 @@ class TestMCPParallelPool(unittest.TestCase):
             result = queued.wait()
         self.assertIn("timed out after 0.2s while queued", result)
         self.assertEqual(len(manager.calls), 1)  # the queued call never reached the server
-        self.assertLessEqual(manager.calls[0][1], 0.2)
+        # (t + 0.2) - t can round above 0.2 when Windows' coarse monotonic() does not tick
+        self.assertLessEqual(manager.calls[0][1], 0.2 + 1e-9)
 
     def test_remaining_timeout_passed_to_manager(self):
         manager = _BlockingManager()
@@ -1115,7 +1116,7 @@ class TestMCPParallelPool(unittest.TestCase):
         self.tool("s", manager, timeout=5.0).run({}, None).wait()
         ((_, timeout),) = manager.calls
         self.assertGreater(timeout, 4.0)
-        self.assertLessEqual(timeout, 5.0)
+        self.assertLessEqual(timeout, 5.0 + 1e-9)  # float rounding, see above
 
     def test_cancelled_before_start_skips_server(self):
         manager = _BlockingManager()

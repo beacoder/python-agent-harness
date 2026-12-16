@@ -250,6 +250,16 @@ class TestClientStreaming(unittest.TestCase):
         self.assertEqual([(t.id, t.name) for t in msg.tool_calls], [("call_1", "Read")])
         self.assertEqual(msg.tool_calls[0].arguments, "{}")
 
+    def test_tool_call_missing_id_gets_random_id(self):
+        """Without a backend id each call gets a random ``call_<24 hex>`` id."""
+        chunks = [{"index": i, "function": {"name": "Read", "arguments": "{}"}} for i in (0, 1)]
+        first = self._stream_tool_call(chunks)
+        second = self._stream_tool_call(chunks)
+        ids = [t.id for m in (first, second) for t in m.tool_calls]
+        self.assertEqual(len(set(ids)), 4)
+        for tid in ids:
+            self.assertRegex(tid, r"^call_[0-9a-f]{24}$")
+
     def test_streaming_default_sends_stream_true(self):
         """The default mode is streaming: the request body must carry
         stream=True plus stream_options requesting usage chunks."""

@@ -730,7 +730,7 @@ class TestToolResultImages(unittest.TestCase):
 
         def execute(name, args, call_id=None):
             img = ImagePart(data=call_id.encode())
-            return ToolResult(f"r{call_id}", [img, img])
+            return ToolResult(f"[image: image/png, {len(call_id)} bytes]", [img, img])
 
         with mock.patch.object(cfg, "TOOL_IMAGE_MAX_COUNT", 3):
             session, loop = self._image_round(
@@ -747,6 +747,206 @@ class TestToolResultImages(unittest.TestCase):
             ["user", "assistant", "tool", "assistant", "tool", "user", "assistant"],
         )
         self.assertEqual(session.last_messages, loop.messages)
+        # the evicted round no longer claims an image
+        evicted_tool = loop.messages[2]
+        self.assertIn("[image evicted from context", evicted_tool.content)
+        self.assertNotIn("[image:", evicted_tool.content)
+        self.assertEqual(loop.messages[1].tool_calls[0].image_count, 0)
+        # the surviving round's tool message keeps its true placeholder
+        self.assertIn("[image:", loop.messages[4].content)
+        self.assertEqual(loop.messages[3].tool_calls[0].image_count, 2)
+
+    def test_history_image_budget_eviction_keeps_tui_in_sync(self):
+        """Eviction also clears the ToolCall's image_count/result (TUI badge)."""
+        from python_agent_harness.core.models import ImagePart
+        from python_agent_harness.core.tool_runner import is_injected_media_message
+        from python_agent_harness.session import config as cfg
+        from python_agent_harness.tools.base import ToolResult
+
+        def read(i):
+            return ToolCall(id=str(i), name="Read", arguments='{"path": "/tmp/a"}')
+
+        def execute(name, args, call_id=None):
+            return ToolResult(
+                f"[image: image/png, {len(call_id)} bytes]", [ImagePart(data=call_id.encode())]
+            )
+
+        with mock.patch.object(cfg, "TOOL_IMAGE_MAX_COUNT", 1):
+            session, loop = self._image_round(
+                [read(1)], execute, script_tail=(("", [read(2)]), "done")
+            )
+        media = [m for m in loop.messages if is_injected_media_message(m)]
+        self.assertEqual(len(media), 1)
+        evicted_tool = loop.messages[2]
+        self.assertIn("[image evicted from context", evicted_tool.content)
+        self.assertNotIn("[image:", evicted_tool.content)
+        self.assertEqual(loop.messages[1].tool_calls[0].image_count, 0)
+        self.assertEqual(loop.messages[1].tool_calls[0].result, evicted_tool.content)
+        # the new round's image is still attached
+        self.assertIn("[image:", loop.messages[4].content)
+        self.assertEqual(loop.messages[3].tool_calls[0].image_count, 1)
+
+    def test_history_image_budget_eviction_rewrites_only_evicted_round(self):
+        """Rounds whose media survived keep their placeholders."""
+        from python_agent_harness.core.models import ImagePart
+        from python_agent_harness.core.tool_runner import is_injected_media_message
+        from python_agent_harness.session import config as cfg
+        from python_agent_harness.tools.base import ToolResult
+
+        def read(i):
+            return ToolCall(id=str(i), name="Read", arguments='{"path": "/tmp/a"}')
+
+        def execute(name, args, call_id=None):
+            return ToolResult(
+                f"[image: image/png, {len(call_id)} bytes]", [ImagePart(data=call_id.encode())]
+            )
+
+        with mock.patch.object(cfg, "TOOL_IMAGE_MAX_COUNT", 2):
+            session, loop = self._image_round(
+                [read(1)],
+                execute,
+                script_tail=(("", [read(2)]), ("", [read(3)]), "done"),
+            )
+        media = [m for m in loop.messages if is_injected_media_message(m)]
+        self.assertEqual(len(media), 2)
+        # round 1's media was evicted: its tool message is rewritten
+        self.assertIn("[image evicted from context", loop.messages[2].content)
+        self.assertEqual(loop.messages[1].tool_calls[0].image_count, 0)
+        # round 2's media survived: its tool message keeps the true placeholder
+        self.assertIn("[image: image/png, 1 bytes]", loop.messages[4].content)
+        self.assertNotIn("evicted", loop.messages[4].content)
+        self.assertEqual(loop.messages[3].tool_calls[0].image_count, 1)
+        # round 3's media is the newest
+        self.assertIn("[image: image/png, 1 bytes]", loop.messages[7].content)
+        self.assertEqual(loop.messages[6].tool_calls[0].image_count, 1)
+
+    def test_history_image_budget_eviction_with_reused_call_ids(self):
+        """Ids reused across rounds (the client's ``call_N`` fallback) are made unique."""
+        from python_agent_harness.core.models import ImagePart
+        from python_agent_harness.session import config as cfg
+        from python_agent_harness.tools.base import ToolResult
+
+        def read():
+            return ToolCall(id="call_0", name="Read", arguments='{"path": "/tmp/a"}')
+
+        n = iter(range(3))
+
+        def execute(name, args, call_id=None):
+            return ToolResult(
+                f"[image: /tmp/img{next(n)}.png (image/png, 1 bytes)]", [ImagePart(data=b"x")]
+            )
+
+        with mock.patch.object(cfg, "TOOL_IMAGE_MAX_COUNT", 1):
+            _, loop = self._image_round(
+                [read()], execute, script_tail=(("", [read()]), ("", [read()]), "done")
+            )
+        ids = [m.tool_calls[0].id for m in loop.messages if m.tool_calls]
+        self.assertEqual(len(set(ids)), 3)
+        # rounds 1 and 2 evicted, round 3 attached
+        evicted = "[image evicted from context: /tmp/img{}.png (image/png, 1 bytes)]"
+        self.assertEqual(loop.messages[2].content, evicted.format(0))
+        self.assertEqual(loop.messages[4].content, evicted.format(1))
+        self.assertEqual(loop.messages[6].content, "[image: /tmp/img2.png (image/png, 1 bytes)]")
+        for i, count in ((1, 0), (3, 0), (5, 1)):
+            tc = loop.messages[i].tool_calls[0]
+            self.assertEqual(tc.image_count, count)
+            self.assertEqual(tc.result, loop.messages[i + 1].content)
+
+    def test_eviction_replaces_rather_than_mutates_shared_messages(self):
+        """Eviction replaces messages: shared history objects stay untouched."""
+        from python_agent_harness.core.models import ImagePart
+        from python_agent_harness.session import config as cfg
+        from python_agent_harness.tools.base import ToolResult
+
+        def read(i):
+            return ToolCall(id=str(i), name="Read", arguments='{"path": "/tmp/a"}')
+
+        def execute(name, args, call_id=None):
+            return ToolResult(
+                f"[image: /tmp/{call_id}.png (image/png, 1 bytes)]", [ImagePart(data=b"x")]
+            )
+
+        with mock.patch.object(cfg, "TOOL_IMAGE_MAX_COUNT", 1):
+            _, first = self._image_round([read(1)], execute)
+            shared = list(first.messages)
+            shared_tool, shared_call = shared[2], shared[1].tool_calls[0]
+            session = RecordingSession()
+            session.tools_enabled = False
+            session.supports_image_input = True
+            session.client.script = [("", [read(2)]), "done"]
+            session.execute_tool = execute
+            second = AgentLoop(session, messages=[*shared, Message(role="user", content="more")])
+            self.assertEqual(second.run(), "done")
+        self.assertIn("[image evicted from context:", second.messages[2].content)
+        self.assertEqual(second.messages[1].tool_calls[0].image_count, 0)
+        # shared objects untouched
+        self.assertEqual(shared_tool.content, "[image: /tmp/1.png (image/png, 1 bytes)]")
+        self.assertEqual(shared_call.image_count, 1)
+        self.assertEqual(shared_call.result, shared_tool.content)
+
+    def test_eviction_leaves_imageless_calls_of_the_round_alone(self):
+        from python_agent_harness.core.models import ImagePart
+        from python_agent_harness.session import config as cfg
+        from python_agent_harness.tools.base import ToolResult
+
+        def read(i):
+            return ToolCall(id=str(i), name="Read", arguments='{"path": "/tmp/a"}')
+
+        def execute(name, args, call_id=None):
+            if call_id == "2":
+                return "[image: image/png, 1 bytes] quoted by a text tool"
+            return ToolResult("[image: image/png, 1 bytes]", [ImagePart(data=b"x")])
+
+        with mock.patch.object(cfg, "TOOL_IMAGE_MAX_COUNT", 1):
+            _, loop = self._image_round(
+                [read(1), read(2)], execute, script_tail=(("", [read(3)]), "done")
+            )
+        self.assertIn("evicted", loop.messages[2].content)
+        self.assertEqual(
+            loop.messages[3].content, "[image: image/png, 1 bytes] quoted by a text tool"
+        )
+        first, second = loop.messages[1].tool_calls
+        self.assertEqual((first.image_count, second.image_count), (0, 0))
+        self.assertEqual(second.result, loop.messages[3].content)
+
+    def test_unsent_image_placeholder_is_relabelled_at_delivery(self):
+        """An image dropped by the round budget is never called evicted."""
+        from python_agent_harness.core.models import ImagePart
+        from python_agent_harness.session import config as cfg
+        from python_agent_harness.tools.base import ToolResult
+
+        def read(i):
+            return ToolCall(id=str(i), name="Read", arguments='{"path": "/tmp/a"}')
+
+        def execute(name, args, call_id=None):
+            if call_id == "1":
+                text = "[image: image/png, 1 bytes]\n[image: image/png, 2 bytes]"
+                return ToolResult(text, [ImagePart(data=b"x"), ImagePart(data=b"yy")])
+            return ToolResult("[image: image/png, 1 bytes]", [ImagePart(data=b"z")])
+
+        with mock.patch.object(cfg, "TOOL_IMAGE_MAX_COUNT", 1):
+            _, loop = self._image_round([read(1)], execute, script_tail=(("", [read(2)]), "done"))
+        self.assertEqual(
+            loop.messages[2].content,
+            "[image evicted from context: image/png, 1 bytes]\n"
+            "[image not shown: image/png, 2 bytes]\n"
+            "[1 image not shown: per-round image limit reached]",
+        )
+
+    def test_text_only_model_placeholder_is_relabelled(self):
+        from python_agent_harness.core.models import ImagePart
+        from python_agent_harness.tools.base import ToolResult
+
+        _, loop = self._image_round(
+            [ToolCall(id="1", name="Read", arguments='{"path": "/tmp/a"}')],
+            lambda n, a, call_id=None: ToolResult(
+                "[image: image/png, 1 bytes]", [ImagePart(data=b"x")]
+            ),
+            vision=False,
+        )
+        self.assertTrue(
+            loop.messages[2].content.startswith("[image not shown: image/png, 1 bytes]")
+        )
 
     def test_cancel_after_last_result_drops_media(self):
         """A cancel landing after the last result but before the flush
@@ -866,6 +1066,47 @@ class TestToolResultImages(unittest.TestCase):
         from python_agent_harness.tui.core import _last_prompt_index
 
         self.assertIs(msgs[_last_prompt_index(msgs)], prompt)
+
+
+class TestImagePlaceholders(unittest.TestCase):
+    """The placeholder relabelling helpers in tool_runner."""
+
+    def test_exact_formats_only(self):
+        from python_agent_harness.core.tool_runner import _relabel_placeholders
+
+        cases = {
+            # Read, path with "]" and "("
+            "[image: /p/[a] (1).png (image/png, 21 KB)]": "[X /p/[a] (1).png (image/png, 21 KB)]",
+            # MCP
+            "a [image: image/jpeg, 5 bytes] b": "a [X image/jpeg, 5 bytes] b",
+            # look-alikes
+            "[image: see below]": "[image: see below]",
+            "[image omitted: mimeType=image/png, tool reported an error]": (
+                "[image omitted: mimeType=image/png, tool reported an error]"
+            ),
+        }
+        for text, want in cases.items():
+            with self.subTest(text):
+                self.assertEqual(_relabel_placeholders(text, "X"), want)
+
+    def test_sent_mask(self):
+        from python_agent_harness.core.tool_runner import _relabel_placeholders
+
+        text = "[image: image/png, 1 bytes] [image: image/png, 2 bytes]"
+        self.assertEqual(
+            _relabel_placeholders(text, "X", [True, False]),
+            "[image: image/png, 1 bytes] [X image/png, 2 bytes]",
+        )
+        # not one-to-one: kept
+        self.assertEqual(_relabel_placeholders(text, "X", [False]), text)
+
+    def test_mark_evicted_round_without_preceding_round_is_noop(self):
+        from python_agent_harness.core.tool_runner import _mark_evicted_round
+
+        msgs = [Message(role="user", content="go"), Message(role="user", content=[])]
+        before = list(msgs)
+        _mark_evicted_round(msgs, 1)
+        self.assertEqual([id(m) for m in msgs], [id(m) for m in before])
 
 
 class TestParallelReadonly(unittest.TestCase):

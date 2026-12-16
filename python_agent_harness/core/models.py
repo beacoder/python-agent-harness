@@ -6,6 +6,7 @@ import base64
 import enum
 import json
 import re
+import uuid
 from dataclasses import dataclass, field
 from typing import Any, Union
 
@@ -250,6 +251,26 @@ class Message:
                         parts.append(p["thinking"])
             return "".join(parts)
         return ""
+
+
+def new_tool_call_id() -> str:
+    """A random id in OpenAI's ``call_<24 chars>`` shape."""
+    return f"call_{uuid.uuid4().hex[:24]}"
+
+
+def ensure_unique_tool_call_ids(assistant: Message, history: list[Message]) -> None:
+    """Rename ASSISTANT's empty or already-used tool call ids.
+
+    Backends may omit or reuse ids across responses; renaming is safe
+    before the tool messages echoing them exist.
+    """
+    if not assistant.tool_calls:
+        return
+    seen = {tc.id for m in history if m.tool_calls for tc in m.tool_calls}
+    for tc in assistant.tool_calls:
+        while not tc.id or tc.id in seen:
+            tc.id = new_tool_call_id()
+        seen.add(tc.id)
 
 
 def is_injected_media_message(m: Message) -> bool:

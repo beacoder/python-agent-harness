@@ -10,6 +10,7 @@ subclass or test overrides of those methods keep working.
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import re
 import time
@@ -100,6 +101,64 @@ def _n_images(n: int) -> str:
     return f"{n} image" if n == 1 else f"{n} images"
 
 
+# One per attached image, in part order; keep in sync with tools/mcp.py and
+# tools/read.py.  Exact, so look-alike tool text is never rewritten.
+_IMAGE_PLACEHOLDER_RE = re.compile(
+    r"\[image: ("
+    r"image/[\w.+-]+, \d+ bytes"
+    r"|[^\n]*? \(image/[\w.+-]+, \d+ (?:KB|bytes)\)"
+    r")\]"
+)
+
+
+def _relabel_placeholders(text: str, label: str, sent: list[bool] | None = None) -> str:
+    """Rewrite TEXT's image placeholders as ``[LABEL BODY]``.
+
+    With SENT (per image, in order) only unsent ones are rewritten, and
+    TEXT is kept unless placeholders and images line up one-to-one.
+    """
+    matches = list(_IMAGE_PLACEHOLDER_RE.finditer(text))
+    if sent is None:
+        sent = [False] * len(matches)
+    elif len(sent) != len(matches):
+        return text
+    out: list[str] = []
+    pos = 0
+    for mo, was_sent in zip(matches, sent, strict=True):
+        if not was_sent:
+            out += [text[pos : mo.start()], f"[{label} {mo.group(1)}]"]
+            pos = mo.end()
+    out.append(text[pos:])
+    return "".join(out)
+
+
+def _mark_evicted_round(msgs: list[Message], media_idx: int) -> None:
+    """Relabel the placeholders of the round directly before MEDIA_IDX.
+
+    Replaces rather than mutates: the objects are shared with
+    ``session.last_messages``, which a cancelled or stale run must not touch.
+    """
+    j = media_idx - 1
+    while j >= 0 and msgs[j].role == "tool":
+        j -= 1
+    if j < 0 or msgs[j].role != "assistant" or not msgs[j].tool_calls:
+        return
+    assistant = msgs[j]
+    calls = {tc.id: tc for tc in assistant.tool_calls or []}
+    replaced: dict[str, ToolCall] = {}
+    for k in range(j + 1, media_idx):
+        m = msgs[k]
+        tc = calls.get(m.tool_call_id or "")
+        if tc is None or not tc.image_count or not isinstance(m.content, str):
+            continue
+        content = _relabel_placeholders(m.content, "image evicted from context:")
+        msgs[k] = dataclasses.replace(m, content=content)
+        replaced[tc.id] = dataclasses.replace(tc, result=content, image_count=0)
+    if replaced:
+        new_calls = [replaced.get(tc.id, tc) for tc in assistant.tool_calls or []]
+        msgs[j] = dataclasses.replace(assistant, tool_calls=new_calls)
+
+
 class ToolRunner:
     """Runs and delivers tool calls for one agent loop."""
 
@@ -175,7 +234,9 @@ class ToolRunner:
                         final = f"{final}\n{note}" if final else note
                 result = final
         if parts:
-            parts, note = self._admit_media(parts)
+            parts, note, sent = self._admit_media(parts)
+            if not all(sent):
+                result = _relabel_placeholders(result, "image not shown:", sent)
             if note:
                 result = f"{result}\n{note}" if result else note
             self._round_media.extend(parts)
@@ -204,22 +265,23 @@ class ToolRunner:
         attr = "supports_image_input" if self.loop.top_level else "subagent_supports_image_input"
         return bool(getattr(session, attr, False))
 
-    def _admit_media(self, parts: list) -> tuple[list, str]:
+    def _admit_media(self, parts: list) -> tuple[list, str, list[bool]]:
         """Filter one result's media against the model and the round budget.
 
-        Returns the parts to deliver and a note for the tool text naming
-        what was dropped, so the model never believes it sees an image
-        it was not sent.
+        Returns the parts to deliver, a note naming what was dropped (so
+        the model never believes it sees an image it was not sent), and
+        a per-image sent flag.
         """
         images = [part for part in parts if isinstance(part, ImagePart)]
         if not images:
-            return parts, ""
+            return parts, "", []
         if not self._images_supported():
             kept = [part for part in parts if not isinstance(part, ImagePart)]
-            return kept, f"[{_n_images(len(images))} not shown: model does not support image input]"
+            note = f"[{_n_images(len(images))} not shown: model does not support image input]"
+            return kept, note, [False] * len(images)
         count = sum(1 for part in self._round_media if isinstance(part, ImagePart))
         size = sum(image_part_bytes(part) for part in self._round_media)
-        kept, dropped = [], 0
+        kept, sent = [], []
         for part in parts:
             if isinstance(part, ImagePart):
                 nbytes = image_part_bytes(part)
@@ -227,13 +289,15 @@ class ToolRunner:
                     count + 1 > config.TOOL_IMAGE_MAX_COUNT
                     or size + nbytes > config.TOOL_IMAGE_MAX_BYTES
                 ):
-                    dropped += 1
+                    sent.append(False)
                     continue
+                sent.append(True)
                 count += 1
                 size += nbytes
             kept.append(part)
+        dropped = sent.count(False)
         note = f"[{_n_images(dropped)} not shown: per-round image limit reached]" if dropped else ""
-        return kept, note
+        return kept, note, sent
 
     def flush_round_media(self) -> None:
         """Append the round's collected media as one injected user message.
@@ -268,26 +332,31 @@ class ToolRunner:
                 loop.session.notify("media_evicted", evicted)
 
     def _evict_media(self, new_count: int, new_bytes: int) -> int:
-        """Drop the oldest tool media messages until NEW media fits; return images dropped."""
+        """Drop the oldest tool media messages until NEW media fits; return images dropped.
+
+        An evicted round's placeholders are relabelled so they no longer
+        claim an image the model cannot see.
+        """
         msgs = self.loop.messages
-        held = [m for m in msgs if is_injected_media_message(m)]
-        count = new_count + sum(len(_message_images(m)) for m in held)
-        size = new_bytes + sum(image_part_bytes(p) for m in held for p in _message_images(m))
+        held = [(i, m) for i, m in enumerate(msgs) if is_injected_media_message(m)]
+        count = new_count + sum(len(_message_images(m)) for _, m in held)
+        size = new_bytes + sum(image_part_bytes(p) for _, m in held for p in _message_images(m))
         evicted = 0
         drop: set[int] = set()
-        for m in held:
+        for i, m in held:
             if count <= config.TOOL_IMAGE_MAX_COUNT and size <= config.TOOL_IMAGE_MAX_BYTES:
                 break
             # a whole message goes: it sits after a complete round, so
             # removing it never splits a call from its result
-            drop.add(id(m))
+            drop.add(i)
             images = _message_images(m)
             count -= len(images)
             size -= sum(image_part_bytes(p) for p in images)
             evicted += len(images)
         if drop:
-            # by identity: equal-content media messages must not be confused
-            msgs[:] = [m for m in msgs if id(m) not in drop]
+            for i in drop:
+                _mark_evicted_round(msgs, i)
+            msgs[:] = [m for i, m in enumerate(msgs) if i not in drop]
         return evicted
 
     def run_tools(self, calls: list[ToolCall], results: dict[str, str]) -> None:

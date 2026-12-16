@@ -16,9 +16,46 @@ from python_agent_harness.core.models import (
     Usage,
     arg_repr,
     display_args,
+    ensure_unique_tool_call_ids,
     extract_reasoning,
     extract_reasoning_field,
 )
+
+
+class TestEnsureUniqueToolCallIds(unittest.TestCase):
+    @staticmethod
+    def _assistant(*ids):
+        return Message(
+            role="assistant",
+            content="",
+            tool_calls=[ToolCall(id=i, name="Read", arguments="{}") for i in ids],
+        )
+
+    def test_unique_ids_are_kept(self):
+        history = [self._assistant("a")]
+        msg = self._assistant("b", "c")
+        ensure_unique_tool_call_ids(msg, history)
+        self.assertEqual([tc.id for tc in msg.tool_calls], ["b", "c"])
+
+    def test_id_reused_from_history_is_renamed(self):
+        history = [Message(role="user", content="go"), self._assistant("call_0")]
+        msg = self._assistant("call_0", "call_1")
+        ensure_unique_tool_call_ids(msg, history)
+        self.assertNotEqual(msg.tool_calls[0].id, "call_0")
+        self.assertEqual(msg.tool_calls[1].id, "call_1")
+
+    def test_empty_and_in_message_duplicates_are_renamed(self):
+        msg = self._assistant("", "x", "x")
+        ensure_unique_tool_call_ids(msg, [])
+        ids = [tc.id for tc in msg.tool_calls]
+        self.assertEqual(len(set(ids)), 3)
+        self.assertTrue(all(ids))
+        self.assertEqual(ids[1], "x")
+
+    def test_no_tool_calls_is_noop(self):
+        msg = Message(role="assistant", content="hi")
+        ensure_unique_tool_call_ids(msg, [self._assistant("a")])
+        self.assertIsNone(msg.tool_calls)
 
 
 class TestExtractReasoning(unittest.TestCase):
