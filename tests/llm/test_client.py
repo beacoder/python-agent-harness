@@ -2394,7 +2394,7 @@ class TestReasoningReplayPayload(unittest.TestCase):
         self.assertEqual(payload["messages"][0]["reasoning_content"], "t")
 
     def test_image_stripping_keeps_reasoning(self):
-        """_strip_image_parts rebuilds messages; reasoning must survive."""
+        """strip_image_parts rebuilds messages; reasoning must survive."""
         from python_agent_harness.core.models import ImagePart
 
         c = self._client(model="qwen3-max")

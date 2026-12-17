@@ -197,33 +197,33 @@ class TestClientImageStripping(unittest.TestCase):
     ImagePart from message content before sending."""
 
     def test_strip_image_parts_from_message(self):
-        from python_agent_harness.llm.client import _strip_image_parts
+        from python_agent_harness.llm.client import strip_image_parts
 
         m = Message(
             role="user",
             content=[TextPart(text="hello"), ImagePart(data=b"x")],
         )
-        stripped = _strip_image_parts(m)
+        stripped = strip_image_parts(m)
         self.assertEqual(stripped.content, "hello")
 
     def test_strip_image_parts_all_images(self):
-        from python_agent_harness.llm.client import _strip_image_parts
+        from python_agent_harness.llm.client import strip_image_parts
 
         m = Message(role="user", content=[ImagePart(data=b"x"), ImagePart(data=b"y")])
-        stripped = _strip_image_parts(m)
+        stripped = strip_image_parts(m)
         # An image-only message must not collapse to an empty string (some
         # backends reject a blank user turn); a placeholder is substituted.
         self.assertEqual(stripped.content, "[2 images omitted: model does not support image input]")
 
     def test_strip_image_parts_no_images_unchanged(self):
-        from python_agent_harness.llm.client import _strip_image_parts
+        from python_agent_harness.llm.client import strip_image_parts
 
         m = Message(role="user", content="plain text")
-        stripped = _strip_image_parts(m)
+        stripped = strip_image_parts(m)
         self.assertIs(stripped, m)
 
     def test_strip_preserves_other_fields(self):
-        from python_agent_harness.llm.client import _strip_image_parts
+        from python_agent_harness.llm.client import strip_image_parts
 
         m = Message(
             role="user",
@@ -231,14 +231,14 @@ class TestClientImageStripping(unittest.TestCase):
             tool_call_id="c1",
             name="test",
         )
-        stripped = _strip_image_parts(m)
+        stripped = strip_image_parts(m)
         self.assertEqual(stripped.role, "user")
         self.assertEqual(stripped.tool_call_id, "c1")
         self.assertEqual(stripped.name, "test")
 
     def test_strip_dict_image_parts(self):
         """Raw dict parts shaped like OpenAI image_url content are stripped."""
-        from python_agent_harness.llm.client import _strip_image_parts
+        from python_agent_harness.llm.client import strip_image_parts
 
         m = Message(
             role="user",
@@ -247,23 +247,23 @@ class TestClientImageStripping(unittest.TestCase):
                 {"type": "image_url", "image_url": {"url": "data:image/png;base64,xxx"}},
             ],
         )
-        stripped = _strip_image_parts(m)
+        stripped = strip_image_parts(m)
         # dict text parts collapse to a plain string like TextPart does
         self.assertEqual(stripped.content, "hello")
 
     def test_strip_dict_image_parts_all_images(self):
-        from python_agent_harness.llm.client import _strip_image_parts
+        from python_agent_harness.llm.client import strip_image_parts
 
         m = Message(
             role="user",
             content=[{"type": "image_url", "image_url": {"url": "data:image/png;base64,xxx"}}],
         )
-        stripped = _strip_image_parts(m)
+        stripped = strip_image_parts(m)
         # image-only content collapses to a placeholder, not an empty string
         self.assertEqual(stripped.content, "[1 image omitted: model does not support image input]")
 
     def test_strip_mixed_dict_and_text_parts(self):
-        from python_agent_harness.llm.client import _strip_image_parts
+        from python_agent_harness.llm.client import strip_image_parts
 
         m = Message(
             role="user",
@@ -273,7 +273,7 @@ class TestClientImageStripping(unittest.TestCase):
                 {"type": "image_url", "image_url": {"url": "data:image/png;base64,xxx"}},
             ],
         )
-        stripped = _strip_image_parts(m)
+        stripped = strip_image_parts(m)
         # str + dict text parts collapse to a plain string
         self.assertEqual(stripped.content, "plain dict text")
         # the original message is not mutated

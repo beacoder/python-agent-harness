@@ -780,6 +780,96 @@ class TestAgentLoop(unittest.TestCase):
         added = (ratios[1] - ratios[0]) * client.context_window
         self.assertAlmostEqual(added, estimate_tokens(msgs[1].reasoning), delta=5)
 
+    def _image_history(self):
+        from python_agent_harness.core.models import ImagePart, TextPart
+
+        return [
+            Message(role="user", content="look at this"),
+            Message(
+                role="user",
+                content=[
+                    TextPart("screenshot"),
+                    ImagePart(data=b"\x89PNG", media_type="image/png"),
+                ],
+                injected=True,
+            ),
+        ]
+
+    def test_context_estimate_skips_images_a_text_only_model_never_gets(self):
+        """History images a text-only model never gets are not counted."""
+        from python_agent_harness.core.token_estimator import (
+            IMAGE_TOKEN_ESTIMATE,
+            context_window_for,
+            estimate_payload_tokens,
+        )
+
+        session = RecordingSession()
+        loop = AgentLoop(session, messages=self._image_history())
+        window = session.client.context_window
+        tokens = {}
+        for supported in (False, True):
+            session.supports_image_input = supported
+            session.calibrator.reset()
+            loop._context_manager.update_context_ratio(estimate_payload_tokens, context_window_for)
+            assert session.context_ratio is not None
+            tokens[supported] = session.context_ratio * window
+        self.assertAlmostEqual(tokens[True] - tokens[False], IMAGE_TOKEN_ESTIMATE, delta=20)
+
+    def test_image_heavy_rounds_do_not_train_or_use_the_calibrator(self):
+        """Image-heavy rounds neither train the factor nor scale the image guess."""
+        from python_agent_harness.core.token_estimator import (
+            IMAGE_TOKEN_ESTIMATE,
+            context_window_for,
+        )
+
+        session = RecordingSession()
+        session.supports_image_input = True
+        session.calibrator.factor = 2.0
+        loop = AgentLoop(session, messages=self._image_history())
+        text_raw = 1000
+        loop._context_manager.update_context_ratio(
+            lambda *a: text_raw + IMAGE_TOKEN_ESTIMATE, context_window_for
+        )
+        assert session.context_ratio is not None
+        window = session.client.context_window
+        # text scaled by the factor, image added unscaled
+        self.assertAlmostEqual(
+            session.context_ratio * window, 2.0 * text_raw + IMAGE_TOKEN_ESTIMATE, delta=1
+        )
+        # no learning from this round: the factor survives the update
+        self.assertIsNone(session.calibrator.last_raw_estimate)
+        session.calibrator.update(50_000)
+        self.assertEqual(session.calibrator.factor, 2.0)
+
+    def test_image_light_rounds_train_the_text_factor(self):
+        """Below CALIBRATION_MAX_IMAGE_SHARE the factor keeps learning,
+        with the image guess removed from the API's count."""
+        from python_agent_harness.core.token_estimator import (
+            IMAGE_TOKEN_ESTIMATE,
+            context_window_for,
+        )
+
+        session = RecordingSession()
+        session.supports_image_input = True
+        loop = AgentLoop(session, messages=self._image_history())
+        text_raw = 10_000  # image guess is ~11% of the estimate
+        loop._context_manager.update_context_ratio(
+            lambda *a: text_raw + IMAGE_TOKEN_ESTIMATE, context_window_for
+        )
+        self.assertEqual(session.calibrator.last_raw_estimate, text_raw)
+        session.calibrator.update(2 * text_raw + IMAGE_TOKEN_ESTIMATE)
+        self.assertEqual(session.calibrator.factor, 2.0)
+
+    def test_text_rounds_still_train_the_calibrator(self):
+        from python_agent_harness.core.token_estimator import context_window_for
+
+        session = RecordingSession()
+        loop = AgentLoop(session, messages=[Message(role="user", content="hi")])
+        loop._context_manager.update_context_ratio(lambda *a: 1000, context_window_for)
+        self.assertEqual(session.calibrator.last_raw_estimate, 1000)
+        session.calibrator.update(1500)
+        self.assertEqual(session.calibrator.factor, 1.5)
+
     def test_compaction_that_cannot_shrink_does_not_loop(self):
         """Regression: compaction keeps every user prompt verbatim, so
         when the irreducible context alone exceeds CONTEXT_TRIGGER (a

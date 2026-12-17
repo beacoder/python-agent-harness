@@ -98,6 +98,10 @@ RESUME_MESSAGE = (
 # ---- token calibration ----------------------------------------------------
 CALIBRATION_MIN = 0.5
 CALIBRATION_MAX = 3.0
+# learn the factor on an image round only while the (flat, uncalibrated)
+# image guess is at most this share of the estimate, bounding how much
+# image-guess error leaks into the text factor
+CALIBRATION_MAX_IMAGE_SHARE = 0.2
 
 # ---- sessions ---------------------------------------------------------------
 SESSION_DIR = _DATA_HOME

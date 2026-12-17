@@ -11,6 +11,8 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 from ..core.models import is_injected_media_message
+from ..core.token_estimator import count_image_tokens
+from ..llm.client import strip_image_parts
 from ..prompts import compact_summary, compacted_messages, user_prompt_texts
 from ..session import config
 
@@ -40,21 +42,35 @@ class ContextManager:
     ) -> None:
         loop = self.loop
         session = loop.session
-        msgs = [m.to_api() for m in loop.messages]
+        # estimate what the client sends: it strips images for text-only
+        # models (indices are kept, so the replay map still lines up)
+        sent = (
+            loop.messages
+            if bool(getattr(session, "supports_image_input", False))
+            else [strip_image_parts(m) for m in loop.messages]
+        )
+        msgs = [m.to_api() for m in sent]
         specs = session.tool_specs()
         # count reasoning the client will echo back (reasoning_replay);
         # the ratio tracks the main context, so only the top-level client
         replay_fn = getattr(session.client, "replayed_reasoning", None)
         if loop.top_level and bool(session.reasoning_replay) and callable(replay_fn):
             tools = specs if session.tools_enabled else None
-            result = replay_fn(loop.messages, tools, True)
+            result = replay_fn(sent, tools, True)
             if isinstance(result, tuple) and len(result) == 2 and isinstance(result[1], dict):
                 _rc, replay = result
                 for i, (reasoning, field) in replay.items():
                     msgs[i][field] = reasoning
         raw = estimate_payload_tokens(loop.system, msgs, [t.to_api() for t in specs])
-        session.calibrator.last_raw_estimate = raw
-        calibrated = session.calibrator.calibrate(raw)
+        # the factor is a text ratio: don't scale the flat image guess,
+        # and learn from image rounds (guess subtracted from the API's
+        # count) only while images are a small share of the estimate
+        image_tokens = count_image_tokens(msgs)
+        text_raw = max(0, raw - image_tokens)
+        learn = image_tokens <= config.CALIBRATION_MAX_IMAGE_SHARE * raw
+        session.calibrator.last_raw_estimate = text_raw if learn else None
+        session.calibrator.last_image_estimate = image_tokens
+        calibrated = session.calibrator.calibrate(text_raw) + image_tokens
         client = session.client
         window = getattr(client, "context_window", None)
         if window is None:

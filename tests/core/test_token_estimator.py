@@ -126,6 +126,18 @@ class TestTokenizer(unittest.TestCase):
         self.assertIsNone(c.last_raw_estimate)
         self.assertEqual(c.calibrate(1000), 1000)
 
+    def test_calibrator_subtracts_image_estimate(self):
+        c = TokenCalibrator()
+        c.last_raw_estimate = 1000
+        c.last_image_estimate = 1200
+        c.update(3200)
+        self.assertAlmostEqual(c.factor, 2.0)
+        # an actual count at or below the image guess carries no text signal
+        c.update(1200)
+        self.assertAlmostEqual(c.factor, 2.0)
+        c.reset()
+        self.assertEqual(c.last_image_estimate, 0)
+
     def test_payload_tokens(self):
         msgs = [
             {"role": "user", "content": "hello"},

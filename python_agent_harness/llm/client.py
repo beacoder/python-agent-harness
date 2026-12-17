@@ -370,7 +370,7 @@ def _httpx_verify(verify: str | bool) -> ssl.SSLContext | bool:
     return verify
 
 
-def _strip_image_parts(msg: Message) -> Message:
+def strip_image_parts(msg: Message) -> Message:
     """Remove image content from a message for text-only models.
 
     Used when the target model does not support image input: the API
@@ -812,7 +812,7 @@ class Client:
         reasoning_replay: bool = False,
     ) -> dict[str, Any]:
         if not supports_image_input:
-            messages = [_strip_image_parts(m) for m in messages]
+            messages = [strip_image_parts(m) for m in messages]
         msgs = [m.to_api() for m in messages]
         # content is answer-only, so replayed reasoning goes in its own field;
         # replayed_reasoning is the single source of truth shared with the

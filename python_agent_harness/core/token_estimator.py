@@ -64,16 +64,23 @@ class TokenCalibrator:
     def __init__(self) -> None:
         self.factor = 1.0
         self.last_raw_estimate: int | None = None
+        # image guess included in the API's input count but not in
+        # last_raw_estimate; subtracted before computing the ratio
+        self.last_image_estimate = 0
 
     def reset(self) -> None:
         """Drop the calibration factor (model switch: the old factor
         was tuned to the previous model's tokenizer)."""
         self.factor = 1.0
         self.last_raw_estimate = None
+        self.last_image_estimate = 0
 
     def update(self, actual_input: int | None) -> None:
         raw = self.last_raw_estimate
-        if actual_input is None or actual_input <= 0 or raw is None or raw <= 0:
+        if actual_input is None or raw is None or raw <= 0:
+            return
+        actual_input -= self.last_image_estimate
+        if actual_input <= 0:
             return
         ratio = actual_input / float(raw)
         ratio = max(config.CALIBRATION_MIN, min(config.CALIBRATION_MAX, ratio))
