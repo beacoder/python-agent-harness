@@ -258,8 +258,8 @@ class HeadlessView:
 def restore_session(controller: Controller, spec: str, err: TextIO) -> bool:
     """Load a saved session into *controller* so a run continues it.
 
-    SPEC is a file path, a title substring, or empty/"latest" for the
-    most recently saved session.  Mirrors the TUI's /restore: rebuilds
+    SPEC is a file path, a title substring, or empty for the most
+    recently saved session.  Mirrors the TUI's /restore: rebuilds
     the conversation history, repoints the session store at the saved
     file, and restores the saved agent/model.  Returns False (with a
     message on *err*) when no matching session exists.
@@ -268,7 +268,7 @@ def restore_session(controller: Controller, spec: str, err: TextIO) -> bool:
 
     path = resolve_session_path(spec)
     if not path or not os.path.isfile(path):
-        err.write(f"no session found: {spec or 'latest'}\n")
+        err.write(f"no session found: {spec or '(most recent)'}\n")
         return False
     try:
         saved = load_saved_session(path)

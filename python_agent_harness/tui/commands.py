@@ -238,7 +238,7 @@ class CommandMixin:
                 + review_line
                 + explain_line
                 + "/sessions                            list saved sessions\n"
-                "/restore [path | title | --latest | latest]   restore a saved session (conversation + agent + model)\n"
+                "/restore [path | title]              restore a saved session (conversation + agent + model)\n"
                 "/new                                 save this session and start a new one\n"
                 "/model [name]                        switch LLM model profile\n"
                 "/agent [name]                        switch agent system prompt\n"
@@ -898,8 +898,7 @@ class CommandMixin:
     def _run_restore(self, arg: str) -> None:
         """Restore a saved session into the current TUI.
 
-        Usage: /restore <path>  or  /restore --latest  or  /restore latest
-               or  /restore <title>
+        Usage: /restore <path>  or  /restore <title>  or  /restore (most recent)
         Loads the conversation history so the user can continue from
         where they left off.  When the argument is not a file path,
         it is matched as a substring against session filenames/titles
@@ -909,8 +908,7 @@ class CommandMixin:
         if not path:
             self.console.print(
                 "[yellow]no session found "
-                "(use /restore <path>, /restore <title>, "
-                "/restore --latest, or /restore latest)[/yellow]"
+                "(use /restore <path>, /restore <title>, or /restore)[/yellow]"
             )
             return
         if not os.path.isfile(path):

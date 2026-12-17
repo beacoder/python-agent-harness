@@ -373,7 +373,7 @@ class TestRestoreSession(unittest.TestCase):
         try:
             ctrl = self._fake_controller()
             err = io.StringIO()
-            ok = restore_session(ctrl, "latest", err)
+            ok = restore_session(ctrl, "", err)
             self.assertTrue(ok)
             self.assertIn("latest-copy.md", ctrl.store.file_path)
         finally:
@@ -387,7 +387,7 @@ class TestRestoreSession(unittest.TestCase):
                 f.unlink()
         ctrl = self._fake_controller()
         err = io.StringIO()
-        ok = restore_session(ctrl, "latest", err)
+        ok = restore_session(ctrl, "", err)
         self.assertFalse(ok)
         self.assertIn("no session found", err.getvalue())
 
@@ -1112,7 +1112,7 @@ class TestCliHeadless(unittest.TestCase):
             mock.patch("python_agent_harness.entry.headless.run_headless") as rh,
         ):
             cli.main(["headless", "fix it", "--restore"])
-        self.assertEqual(rh.call_args.kwargs["restore"], "latest")
+        self.assertEqual(rh.call_args.kwargs["restore"], "")
 
     def test_headless_json_flag_routes_to_run_headless_jsonl(self):
         import unittest.mock as mock

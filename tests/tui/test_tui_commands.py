@@ -261,7 +261,7 @@ class TestTuiCommands(unittest.TestCase):
             "/init [project] [--extra TEXT]       create/update AGENTS.md",
             "/review [project] [commit|branch|PR] review code changes",
             "/explain [project] [target]",
-            "/restore [path | title | --latest | latest]   restore a saved session",
+            "/restore [path | title]              restore a saved session",
             "/new                                 save this session and start a new one",
         ):
             self.assertIn(s, out)
@@ -701,14 +701,13 @@ class TestTuiCommands(unittest.TestCase):
         self.assertIn("no session found", buf.getvalue())
 
     def test_restore_latest_session(self):
-        """/restore --latest and /restore latest both load the most recent
-        session file (same code branch, two accepted spellings)."""
+        """A bare /restore loads the most recent session."""
         tui, buf = make_tui()
         with tempfile.TemporaryDirectory() as d:
             path = os.path.join(d, "session.md")
             with open(path, "w", encoding="utf-8") as f:
                 f.write("**user**: hello\n\n**assistant**: hi")
-            for arg in ("--latest", "latest"):
+            for arg in ("",):
                 buf.truncate(0)
                 with mock.patch(
                     "python_agent_harness.tui.commands.SessionPersistence.latest_session",
@@ -817,7 +816,7 @@ class TestTuiCommands(unittest.TestCase):
             "python_agent_harness.tui.commands.SessionPersistence.latest_session",
             return_value="/nonexistent/session.md",
         ):
-            tui._run_restore("--latest")
+            tui._run_restore("")
         self.assertIn("file not found", buf.getvalue())
 
     def test_restore_unreadable_file(self):
@@ -1097,6 +1096,18 @@ class TestTuiCommands(unittest.TestCase):
                 # derived-title match (dashes -> spaces)
                 self.assertEqual(find_session_by_title("fix bugs"), dash)
                 self.assertIsNone(find_session_by_title("nothing here"))
+
+    def test_find_session_by_title_exact_beats_newer_substring(self):
+        """An exact name beats a newer ``x_<stamp>-1.md`` substring match."""
+        newer = "/s/proj_260101000000-1.md"
+        exact = "/s/proj_260101000000.md"
+        with mock.patch(
+            "python_agent_harness.tui.commands.SessionPersistence.list_sessions",
+            return_value=[newer, exact],
+        ):
+            self.assertEqual(find_session_by_title("proj_260101000000.md"), exact)
+            self.assertEqual(find_session_by_title("proj_260101000000"), exact)
+            self.assertEqual(find_session_by_title("proj_2601"), newer)  # substring: newest
 
     def test_model_list_always_includes_default(self):
         """The numbered list always shows ``default`` first followed by

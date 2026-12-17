@@ -1,7 +1,7 @@
 """Shared session-restore logic for the TUI's /restore and headless --restore.
 
 Both front ends resolve a saved session the same way (path, title
-substring, or latest), parse it the same way, and apply it to a
+substring, or most recent), parse it the same way, and apply it to a
 ``Controller`` the same way: repoint the session store, restore the
 saved agent and model, and replace the conversation history.  Only the
 reporting differs, so callers pass a ``report(level, message)``
@@ -51,12 +51,12 @@ class SavedSession:
 
 
 def resolve_session_path(spec: str) -> str | None:
-    """Map SPEC (empty/"latest"/"--latest", a file path, or a title
+    """Map SPEC (empty for the most recent, a file path, or a title
     substring) to a session file path, or None when nothing matches.
 
     The result is not guaranteed to exist: callers check ``isfile``.
     """
-    if not spec or spec in ("--latest", "latest"):
+    if not spec:
         return persistence.SessionPersistence.latest_session()
     expanded = os.path.expanduser(msys_to_native(spec))
     if os.path.isfile(expanded):

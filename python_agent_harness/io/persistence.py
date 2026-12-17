@@ -7,7 +7,7 @@ Ported from gptel-agent-harness-session.el.
   with a trailing metadata block (;; Local Variables: ...).
 - Async title generation from the first user message (title.md);
   on success the file is renamed to <title>_<TS>.md.
-- restore / restore-latest commands re-load a session.
+- /restore re-loads a session (the most recent one by default).
 """
 
 from __future__ import annotations
@@ -420,11 +420,13 @@ def find_session_by_title(query: str) -> str | None:
     query_lower = query.lower()
     query_stem = query_lower[:-3] if query_lower.endswith(".md") else query_lower
     files = SessionPersistence.list_sessions()
+    # exact names first, so "x_<stamp>-1.md" can't shadow "x_<stamp>.md"
     for f in files:
-        basename = os.path.basename(f)
-        basename_lower = basename.lower()
+        basename_lower = os.path.basename(f).lower()
         if basename_lower == query_lower or basename_lower == query_lower + ".md":
             return f
+    for f in files:
+        basename = os.path.basename(f)
         name_part = basename[:-3] if basename.endswith(".md") else basename
         if query_stem in name_part.lower():
             return f

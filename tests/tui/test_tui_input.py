@@ -92,6 +92,72 @@ class TestTuiInput(unittest.TestCase):
                 ]
                 self.assertEqual(names, ["s/"], text)
 
+    def test_completer_restore_session_names(self):
+        """``/restore <text>`` completes session names containing it, else paths."""
+        from prompt_toolkit.document import Document
+
+        from python_agent_harness.tui import SlashCompleter
+
+        with (
+            tempfile.TemporaryDirectory() as sessions,
+            tempfile.TemporaryDirectory() as proj,
+            mock.patch("python_agent_harness.io.persistence.session_dir", lambda: Path(sessions)),
+        ):
+            for i, name in enumerate(("proj_260101000000.md", "fix-bug_260102000000.md")):
+                p = os.path.join(sessions, name)
+                open(p, "w").close()
+                os.utime(p, (1000 + i, 1000 + i))
+            open(os.path.join(sessions, "notes.txt"), "w").close()
+            os.makedirs(os.path.join(proj, "docs"))
+            c = SlashCompleter(get_project_dir=lambda: proj)
+
+            def completions(text: str):
+                return list(c.get_completions(Document(text=text, cursor_position=len(text)), None))
+
+            # empty arg: every session, newest first, replacing the arg
+            got = completions("/restore ")
+            self.assertEqual(
+                [x.text for x in got], ["fix-bug_260102000000.md", "proj_260101000000.md"]
+            )
+            self.assertTrue(all(x.start_position == 0 for x in got))
+            got = completions("/restore FIX")
+            self.assertEqual([x.text for x in got], ["fix-bug_260102000000.md"])
+            self.assertEqual(got[0].start_position, -3)
+            # substring, not prefix; order stays newest first
+            self.assertEqual([x.text for x in completions("/restore fix bug")], [got[0].text])
+            self.assertEqual([x.text for x in completions("/restore BUG")], [got[0].text])
+            self.assertEqual(
+                [x.text for x in completions("/restore 2601")],
+                ["fix-bug_260102000000.md", "proj_260101000000.md"],
+            )
+            # path-shaped / non-matching args fall back to path completion
+            self.assertEqual([x.text for x in completions("/restore ./do")], ["cs/"])
+            self.assertEqual([x.text for x in completions("/restore do")], ["cs/"])
+            # other commands keep plain path completion
+            self.assertEqual([x.text for x in completions("/review do")], ["cs/"])
+            # dispatch lowercases the command and strips the argument
+            self.assertEqual([x.text for x in completions("/RESTORE fix")], [got[0].text])
+            self.assertEqual([x.text for x in completions("/restore  fix")], [got[0].text])
+            # a session renamed mid-listing (title rename): no crash
+            with mock.patch(
+                "python_agent_harness.io.persistence.SessionPersistence.list_sessions",
+                side_effect=FileNotFoundError,
+            ):
+                self.assertEqual([x.text for x in completions("/restore do")], ["cs/"])
+            # a restore.md command file replaces the builtin: paths only
+            with tempfile.TemporaryDirectory() as cmds:
+                with open(os.path.join(cmds, "restore.md"), "w", encoding="utf-8") as fh:
+                    fh.write("custom restore prompt\n")
+                c2 = SlashCompleter(get_project_dir=lambda: proj, get_commands_dirs=lambda: cmds)
+                text = "/restore "
+                names = [
+                    x.text
+                    for x in c2.get_completions(
+                        Document(text=text, cursor_position=len(text)), None
+                    )
+                ]
+                self.assertEqual(names, ["docs/"])
+
     @unittest.skipUnless(os.sep == "\\", "MSYS drive paths are a Windows concept")
     def test_completer_msys_drive_path(self):
         """``/d/workspace`` (Git Bash spelling) completes like ``D:/workspace``."""

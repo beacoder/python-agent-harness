@@ -42,7 +42,7 @@ Edit the config file and set your `base_url`, `api_key`, and `model` — `~/.con
 - **Image input** — the `Read` tool returns local image files (PNG/JPEG/GIF/WebP, up to 20 MB) as multimodal `image_url` parts, so the model can see screenshots and rendered output; MCP tools can return images too.
 - **Coding tools** — `Agent`, `TodoWrite`, `Glob`, `Grep`, `Read`, `Edit` (incl. unified diffs), `Write`, `Bash`, `Skill`, `Question`, `PlanExit`. Read-only tool rounds (`Read`, `Glob`, `Grep`, `Skill`) dispatch concurrently; async tools (`Bash`, `Agent`) can also run concurrently. Results always delivered in emitted order.
 - **Plan / Build modes** — plan mode is read-only except for the per-session plan file.
-- **Persistent sessions** — auto-saved after every response to `~/.local/share/python-agent-harness/sessions/`, with LLM-generated titles and `/restore --latest` / `/sessions`.
+- **Persistent sessions** — auto-saved after every response to `~/.local/share/python-agent-harness/sessions/`, with LLM-generated titles and `/restore` / `/sessions`.
 - **Focused TUI** — Rich-based with pinned status bar, Todos panel, inline diff rendering, and a `prompt_toolkit` editor with history and completion. `Esc+Enter` submits, `Ctrl-D` quits, `Ctrl-C` cancels.
 - **MCP support** — optional via `[mcp]` extra. MCP tools become ordinary agent tools (`mcp__<server>__<tool>`). Supports `stdio`, `streamable-http`, and `sse` transports.
 - **Slash commands** — built-in `/init`, `/review`, `/explain`, etc., plus custom commands from `prompts/commands/*.md` (extendable via `paths.command_paths`).
@@ -90,7 +90,7 @@ A persistent, bidirectional runtime for hosting applications. Keeps the `Control
 | `/compact` | Compact the conversation |
 | `/summary` | Append a conversation summary |
 | `/sessions` | List saved sessions |
-| `/restore [path\|title\|--latest\|latest]` | Restore a session (substring search) |
+| `/restore [path\|title]` | Restore a session (substring search) |
 | `/new` | Start a new session in a new file; the current one is saved first (with auto-save on) and stays restorable |
 | `/model [name]` | Switch LLM profiles; `default` restores original |
 | `/agent [name]` | Switch agent prompt; `default` restores built-in |

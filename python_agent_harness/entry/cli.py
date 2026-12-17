@@ -464,9 +464,9 @@ def build_parser() -> argparse.ArgumentParser:
         "--restore",
         metavar="SPEC",
         nargs="?",
-        const="latest",
+        const="",
         help="continue a saved session: file path, title substring, or "
-        "latest (default with no SPEC)",
+        "the most recent (default with no SPEC)",
     )
     p_headless.add_argument(
         "--model",

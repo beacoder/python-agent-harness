@@ -208,6 +208,8 @@ class SlashCompleter(Completer):
       absolute-looking ``/`` token completes as a path.
     - Any other non-empty token completes as a path (``docs``, ``~/wor``,
       ``docs/``, ``docs\\``), relative to the project dir, not the cwd.
+    - ``/restore <arg>`` completes session file names (newest first),
+      falling back to paths.
     - Directories get a trailing ``/``; a bare directory name completes to
       ``dir/`` (bash-style).  An empty token completes nothing.
     """
@@ -255,6 +257,39 @@ class SlashCompleter(Completer):
             yield Completion(text=suffix, start_position=0, display=display)
 
     @staticmethod
+    def _looks_like_path(arg: str) -> bool:
+        """Whether ARG is a file path rather than a session name."""
+        return arg.startswith(("~", ".")) or any(sep in arg for sep in _PATH_SEPARATORS)
+
+    def _completes_sessions(self, cmd: str) -> bool:
+        """Whether CMD is the builtin /restore (not overridden by restore.md)."""
+        if cmd.lower() != "/restore":
+            return False
+        from ..session.commands import find_command
+
+        try:
+            return find_command("restore", self.get_commands_dirs()) is None
+        except Exception:  # noqa: BLE001
+            return True
+
+    @staticmethod
+    def _complete_sessions(arg: str) -> Iterable[Completion]:
+        """Session file names (newest first) containing ARG, any case."""
+        from ..io.persistence import SessionPersistence
+
+        try:
+            paths = SessionPersistence.list_sessions()
+        except OSError:
+            # file renamed/deleted mid-listing
+            return
+        query = arg.strip().lower()
+        for path in paths:
+            name = os.path.basename(path)
+            # titles read dashes as spaces ("fix bugs" -> fix-bugs_<ts>.md)
+            if query in name.lower() or query in name.lower().replace("-", " "):
+                yield Completion(text=name, start_position=-len(arg), display=name)
+
+    @staticmethod
     def _absolute(path: str, project: str) -> str:
         """PATH against PROJECT unless it is already absolute."""
         return path if os.path.isabs(path) else os.path.join(project, path)
@@ -272,7 +307,12 @@ class SlashCompleter(Completer):
                     return
                 # not a command: complete it as a path below
             elif "\n" not in text:
-                arg = text.split(" ", 1)[1]
+                cmd, arg = text.split(" ", 1)
+                if self._completes_sessions(cmd) and not self._looks_like_path(arg.lstrip()):
+                    sessions = list(self._complete_sessions(arg))
+                    if sessions:
+                        yield from sessions
+                        return
                 yield from self._complete_paths(arg)
                 return
         token = _last_token(text)
