@@ -576,8 +576,27 @@ class Session:
                 f"MCP: registered {len(discovered)} tool(s) from "
                 f"{len(self.mcp_manager.connected)} server(s)"
             )
+        # Rebuild so the servers' instructions (and tools) land where
+        # the built-in tool instructions live: the prompt was assembled
+        # at construction, before any server connected.
+        self._rebuild_system_prompt()
         self.notify("mcp")
         return self.mcp_errors
+
+    def _apply_mcp_instructions(self) -> None:
+        """Append the MCP servers' instructions to an already-rendered
+        prompt — only for the snapshot path (``switch_agent("default")``),
+        whose ``{{TOOL_INSTRUCTIONS}}`` was resolved before any server
+        connected.  Rebuild paths get the blocks inline via
+        ``load_agent_prompt`` and must not call this (duplicates).
+        """
+        from ..prompts import assemble_mcp_instructions
+
+        block = assemble_mcp_instructions(self.mcp_manager.server_instructions())
+        if block:
+            prompt = self.system_prompt
+            self.system_prompt = block if not prompt else prompt.rstrip() + "\n\n" + block
+        self.store.system_prompt = self.system_prompt
 
     # ------------------------------------------------------------------
     # ToolContext-facing API
@@ -747,11 +766,13 @@ class Session:
         )
 
         name = self.store.agent
+        mcp_instructions = self.mcp_manager.server_instructions()
         if name is None:
             agent_prompt = load_agent_prompt(
                 config.DEFAULT_AGENT_PROMPT_FILE,
                 skill_dirs=self._skill_dirs,
                 tool_instructions=self.registry.tool_instructions(),
+                mcp_instructions=mcp_instructions,
             )
             if agent_prompt is None:
                 self.system_prompt = self._default_system_prompt
@@ -770,6 +791,7 @@ class Session:
                 skill_dirs=self._skill_dirs,
                 tool_instructions=self.registry.tool_instructions(),
                 excluded_tools=self._agent_excluded_tools,
+                mcp_instructions=mcp_instructions,
             )
             if agent_prompt is None:
                 return
@@ -1145,7 +1167,7 @@ class Session:
         """
         if name == RESERVED_AGENT_NAME:
             self.system_prompt = self._default_system_prompt
-            self.store.system_prompt = self._default_system_prompt
+            self._apply_mcp_instructions()
             self.store.agent = None
             self._agent_excluded_tools = ()
             return True, "switched to default agent"
@@ -1164,6 +1186,7 @@ class Session:
             skill_dirs=self._skill_dirs,
             tool_instructions=tool_instructions,
             excluded_tools=new_exclusions,
+            mcp_instructions=self.mcp_manager.server_instructions(),
         )
         if agent_prompt is None:
             return False, f"agent {name}: prompt file not found or empty: {prompt_file}"

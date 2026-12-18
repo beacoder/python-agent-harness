@@ -205,11 +205,23 @@ def assemble_tool_instructions(
     return "\n\n".join(blocks)
 
 
+def assemble_mcp_instructions(instructions: dict[str, str]) -> str:
+    """Render ``{server_name: instructions}`` (from
+    ``MCPManager.server_instructions()``) as one block per server;
+    empty string when nothing was contributed."""
+    blocks = [
+        f'<mcp_server name="{name}">\n{text.strip()}\n</mcp_server>'
+        for name, text in sorted(instructions.items())
+    ]
+    return "\n\n".join(blocks)
+
+
 def inject_tool_guidance(
     text: str,
     skill_dirs: config.PathsArg = None,
     tool_instructions: dict[str, str] | None = None,
     excluded_tools: tuple[str, ...] = (),
+    mcp_instructions: dict[str, str] | None = None,
 ) -> str:
     """Append the shared tool-usage-policy fragment and resolve the
     ``{{TOOL_INSTRUCTIONS}}`` / ``{{SKILLS}}`` placeholders in *text*.
@@ -218,7 +230,10 @@ def inject_tool_guidance(
     already-loaded text (``${path}`` and ``$ARGUMENTS`` substituted by
     ``SessionCommand.prepare``), not a file path.
 
-    ``{{TOOL_INSTRUCTIONS}}`` is resolved before ``{{SKILLS}}``: a tool's
+    ``{{TOOL_INSTRUCTIONS}}`` resolves to the built-in tools' blocks
+    followed by the MCP servers' instruction blocks (*mcp_instructions*
+    is ``{server_name: text}`` from ``MCPManager.server_instructions()``).
+    It is resolved before ``{{SKILLS}}``: a tool's
     instructions may itself contain ``{{SKILLS}}`` (the Skill tool does),
     so the skills placeholder is resolved last to catch it wherever it
     appears.
@@ -230,10 +245,12 @@ def inject_tool_guidance(
     if fragment:
         text = text.rstrip() + "\n\n" + fragment
     tool_blocks = assemble_tool_instructions(tool_instructions, excluded_tools)
+    mcp_blocks = assemble_mcp_instructions(mcp_instructions or {})
+    guidance = "\n\n".join(block for block in (tool_blocks, mcp_blocks) if block)
     # Use a lambda replacement to avoid re.sub interpreting backslashes
     # in tool instruction text (e.g. regex examples like \s, \w) as
     # escape sequences.
-    text = _TOOL_INSTRUCTIONS_PLACEHOLDER_RE.sub(lambda _: tool_blocks, text)
+    text = _TOOL_INSTRUCTIONS_PLACEHOLDER_RE.sub(lambda _: guidance, text)
     skills_text = discover_skills(skill_dirs)
     text = _SKILLS_PLACEHOLDER_RE.sub(lambda _: skills_text, text)
     return text.strip()
@@ -244,6 +261,7 @@ def load_agent_prompt(
     skill_dirs: config.PathsArg = None,
     tool_instructions: dict[str, str] | None = None,
     excluded_tools: tuple[str, ...] = (),
+    mcp_instructions: dict[str, str] | None = None,
 ) -> str | None:
     """Load an opencode-style agent prompt file, or None if unavailable.
 
@@ -266,7 +284,9 @@ def load_agent_prompt(
     text = strip_frontmatter(text)
     if not text.strip():
         return None
-    text = inject_tool_guidance(text, skill_dirs, tool_instructions, excluded_tools)
+    text = inject_tool_guidance(
+        text, skill_dirs, tool_instructions, excluded_tools, mcp_instructions
+    )
     return text or None
 
 

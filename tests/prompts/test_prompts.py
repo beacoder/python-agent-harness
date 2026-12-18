@@ -17,11 +17,13 @@ from python_agent_harness.prompts import (
     _SKILLS_FALLBACK,
     _parse_skill_frontmatter,
     agent_exclude_tools,
+    assemble_mcp_instructions,
     assemble_tool_instructions,
     compacted_messages,
     discover_agents,
     discover_skills,
     index_skills,
+    inject_tool_guidance,
     load_agent_prompt,
     load_context_files,
     load_task_completion_rules,
@@ -608,6 +610,46 @@ class TestAssembleToolInstructions(unittest.TestCase):
         self.assertNotIn('<tool name="Agent">', result)
         self.assertNotIn('<tool name="Bash">', result)
         self.assertIn('<tool name="Read">', result)
+
+
+class TestAssembleMCPInstructions(unittest.TestCase):
+    """Tests for assemble_mcp_instructions (one <mcp_server> block per
+    server, spliced at the END of the system prompt by the session)."""
+
+    def test_empty_dict_returns_empty(self):
+        self.assertEqual(assemble_mcp_instructions({}), "")
+
+    def test_single_server_rendered_as_block(self):
+        result = assemble_mcp_instructions({"demo": "Use echo wisely."})
+        self.assertEqual(result, '<mcp_server name="demo">\nUse echo wisely.\n</mcp_server>')
+
+    def test_servers_sorted_by_name(self):
+        result = assemble_mcp_instructions({"zeta": "z", "alpha": "a"})
+        self.assertLess(result.index("alpha"), result.index("zeta"))
+
+    def test_blocks_separated_by_blank_lines(self):
+        result = assemble_mcp_instructions({"a": "A", "b": "B"})
+        self.assertIn("</mcp_server>\n\n<mcp_server name=", result)
+
+
+class TestInjectToolGuidanceMCP(unittest.TestCase):
+    """MCP server instructions ride the same {{TOOL_INSTRUCTIONS}}
+    channel as the built-in tools' blocks: right after them."""
+
+    def test_mcp_blocks_resolve_after_tool_blocks(self):
+        out = inject_tool_guidance(
+            "Body.\n\n{{TOOL_INSTRUCTIONS}}",
+            tool_instructions={"Read": "Read stuff."},
+            mcp_instructions={"demo": "Use echo wisely."},
+        )
+        self.assertIn('<tool name="Read">', out)
+        self.assertIn('<mcp_server name="demo">\nUse echo wisely.\n</mcp_server>', out)
+        # the MCP blocks come after the built-in tools' blocks
+        self.assertLess(out.index("</tool>"), out.index("<mcp_server"))
+
+    def test_no_mcp_instructions_no_mcp_block(self):
+        out = inject_tool_guidance("Body {{TOOL_INSTRUCTIONS}}", tool_instructions=None)
+        self.assertNotIn("mcp_server", out)
 
     def test_excluded_glob_pattern_drops_matching_tools(self):
         """Glob patterns like ``mcp__git__*`` must exclude matching tools,

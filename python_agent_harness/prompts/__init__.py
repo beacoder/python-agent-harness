@@ -25,6 +25,7 @@ from .core import (  # noqa: F401
     _tool_excluded,
     agent_exclude_tools,
     assemble_agent_prompt,
+    assemble_mcp_instructions,
     assemble_tool_instructions,
     compact_summary,
     compacted_messages,

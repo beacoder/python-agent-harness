@@ -332,10 +332,12 @@ class CommandMixin:
         from ..prompts import inject_tool_guidance
 
         registry = self._controller.registry
+        manager = self._controller.mcp_manager
         prompt = inject_tool_guidance(
             prompt,
             skill_dirs=self._controller.skill_dirs,
             tool_instructions=registry.tool_instructions() if registry is not None else None,
+            mcp_instructions=manager.server_instructions() if manager is not None else None,
         )
         if self.conversation_history or self._controller.last_messages:
             # The commands' kickoffs ("Proceed with the task described in

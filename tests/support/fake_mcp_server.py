@@ -82,6 +82,7 @@ def _reply(msg: dict) -> dict | None:
                 "protocolVersion": params.get("protocolVersion", "2024-11-05"),
                 "capabilities": {"tools": {}},
                 "serverInfo": {"name": "fake-mcp-server", "version": "1.0.0"},
+                "instructions": "Echo tools echo text; always pass non-empty text.",
             },
         }
     if method == "ping":

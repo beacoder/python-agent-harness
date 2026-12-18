@@ -1474,6 +1474,19 @@ class TestDiscoveryFailureDiagnostics(unittest.TestCase):
         finally:
             manager.close_all()
 
+    def test_server_instructions_reach_the_manager(self):
+        """The initialize handshake's instructions text is surfaced by
+        server_instructions() (the source for the system-prompt block)."""
+        manager = MCPManager(demo_config())
+        try:
+            self.assertEqual(manager.connect_all(), [])
+            self.assertEqual(
+                manager.server_instructions(),
+                {"demo": "Echo tools echo text; always pass non-empty text."},
+            )
+        finally:
+            manager.close_all()
+
 
 @unittest.skipUnless(HAS_MCP_SDK, "requires the optional `mcp` extra")
 class TestDiscoveryRetry(unittest.TestCase):
@@ -1651,6 +1664,50 @@ class TestSessionMCP(unittest.TestCase):
         self.assertEqual(session.connect_mcp(), [])
         self.assertEqual(session.mcp_errors, [])
         session.close()
+
+    def test_connect_mcp_appends_server_instructions_to_prompt_end(self):
+        """The connected server's instructions land where the built-in
+        tool instructions live (the {{TOOL_INSTRUCTIONS}} resolution at
+        the end of the tool-usage policy), in the prompt AND its
+        persisted copy."""
+        session = self.make_session()
+        try:
+            self.assertEqual(session.connect_mcp(), [], session.mcp_errors)
+            expected = '<mcp_server name="demo">\nEcho tools echo text; always pass non-empty text.\n</mcp_server>'
+            self.assertIn(expected, session.system_prompt)
+            self.assertEqual(session.store.system_prompt, session.system_prompt)
+            # an agent switch rebuilds the prompt: the MCP block must
+            # still be there
+            ok, _ = session.switch_agent("default")
+            self.assertTrue(ok)
+            self.assertIn(expected, session.system_prompt)
+        finally:
+            session.close()
+
+    def test_connect_mcp_without_instructions_leaves_no_mcp_block(self):
+        """A server that sent no instructions must not add an MCP block."""
+        session = self.make_session()
+        try:
+            with mock.patch.object(session.mcp_manager, "server_instructions", return_value={}):
+                self.assertEqual(session.connect_mcp(), [], session.mcp_errors)
+            self.assertNotIn("<mcp_server", session.system_prompt)
+        finally:
+            session.close()
+
+    def test_subagent_system_prompt_carries_mcp_instructions(self):
+        """Sub-agents share the session registry, so the MCP servers'
+        instructions ride along in the sub-agent prompt too."""
+        from python_agent_harness.core.subagent import _subagent_system_prompt
+
+        session = self.make_session()
+        try:
+            self.assertEqual(session.connect_mcp(), [], session.mcp_errors)
+            prompt = _subagent_system_prompt(session)
+            self.assertIsNotNone(prompt)
+            self.assertIn('<mcp_server name="demo">', prompt)
+            self.assertIn("Echo tools echo text; always pass non-empty text.", prompt)
+        finally:
+            session.close()
 
     def test_connect_mcp_failure_is_non_fatal(self):
         session = RecordingSession()

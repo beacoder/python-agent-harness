@@ -8,7 +8,7 @@ mode, sub-agents receive the read-only reminder.
 from __future__ import annotations
 
 from ..llm.client import LLMClient
-from ..prompts import load_agent_prompt
+from ..prompts import assemble_mcp_instructions, load_agent_prompt
 from ..session import config
 from .agent import _AgentSession, run_agent_loop
 from .models import Message
@@ -23,19 +23,30 @@ def _subagent_system_prompt(session: _AgentSession) -> str | None:
     no sub-agent prompt configured, the default bundled one is used
     (with tool instructions from the session's registry, filtered by
     the sub-agent excluded tools).
+
+    The connected MCP servers' instruction blocks are appended either
+    way: sub-agents share the session registry, so they can call the
+    servers' tools and need their usage guidance like any built-in
+    tool's.
     """
     own = getattr(session, "subagent_system_prompt", None)
-    if own:
-        return own
     registry = getattr(session, "registry", None)
-    tool_instructions = registry.tool_instructions() if registry else None
-    skill_dirs = getattr(session, "_skill_dirs", None)
-    return load_agent_prompt(
-        config.DEFAULT_SUBAGENT_PROMPT_FILE,
-        skill_dirs=skill_dirs,
-        tool_instructions=tool_instructions,
-        excluded_tools=config.SUBAGENT_EXCLUDED_TOOLS,
-    )
+    if own:
+        prompt: str | None = own
+    else:
+        tool_instructions = registry.tool_instructions() if registry else None
+        skill_dirs = getattr(session, "_skill_dirs", None)
+        prompt = load_agent_prompt(
+            config.DEFAULT_SUBAGENT_PROMPT_FILE,
+            skill_dirs=skill_dirs,
+            tool_instructions=tool_instructions,
+            excluded_tools=config.SUBAGENT_EXCLUDED_TOOLS,
+        )
+    manager = getattr(session, "mcp_manager", None)
+    block = assemble_mcp_instructions(manager.server_instructions()) if manager else ""
+    if block:
+        prompt = block if not prompt else prompt.rstrip() + "\n\n" + block
+    return prompt
 
 
 def run_subagent(

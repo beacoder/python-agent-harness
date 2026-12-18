@@ -372,6 +372,17 @@ class MCPManager:
         """All discovered specs, for building harness tools."""
         return list(self._tools.values())
 
+    def server_instructions(self) -> dict[str, str]:
+        """The initialize-handshake instructions of each connected
+        server, keyed by name (servers without instructions, or ones
+        adopted via ``server/discover``, contribute nothing)."""
+        out: dict[str, str] = {}
+        for name, client in self._clients.items():
+            text = (getattr(client, "instructions", None) or "").strip()
+            if text:
+                out[name] = text
+        return out
+
     # ------------------------------------------------------------------
     # tool calls
     # ------------------------------------------------------------------

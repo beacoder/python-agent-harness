@@ -261,6 +261,10 @@ class Controller:
         return self._session.registry
 
     @property
+    def mcp_manager(self) -> Any:
+        return self._session.mcp_manager
+
+    @property
     def skill_dirs(self) -> list[str] | None:
         return self._session._skill_dirs
 

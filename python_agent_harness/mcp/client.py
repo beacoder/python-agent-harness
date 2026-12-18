@@ -182,6 +182,8 @@ class MCPClient:
         self._client: Any = None
         self._http_client: Any = None
         self._errlog: _StderrTee | None = None
+        # initialize-response instructions, captured at connect time
+        self.instructions: str | None = None
 
     async def __aenter__(self) -> MCPClient:
         await self.connect()
@@ -250,6 +252,9 @@ class MCPClient:
                 read_timeout_seconds=self.config.timeout,
             )
             await self._client.__aenter__()
+            # SDK Client exposes the server's instructions (None when the
+            # server sent none or discovery skipped the handshake).
+            self.instructions = getattr(self._client, "instructions", None)
         finally:
             # the child holds its own duplicate now, handshake or not; keeping
             # ours would stop EOF from ever reaching the drain thread
