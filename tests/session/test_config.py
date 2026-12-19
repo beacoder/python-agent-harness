@@ -898,6 +898,73 @@ class TestHeadlessLimitsConfig(unittest.TestCase):
         self.assertIn('"headless"', config.render_config_template("/tmp/x.json"))
 
 
+class TestCompactionKeepPromptsConfig(unittest.TestCase):
+    """The ``compaction.keep_prompts`` cap: how many of the most recent
+    user prompts survive compaction (0 keeps every prompt).
+
+    Mirrors ``load_max_nudges`` semantics: missing file/section or
+    unreadable JSON falls back to the code default; a malformed section,
+    non-integer, or negative value raises ValueError.
+    """
+
+    def _write(self, content: str) -> str:
+        fd, path = tempfile.mkstemp(suffix=".json")
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(content)
+        self.addCleanup(os.unlink, path)
+        return path
+
+    def test_missing_section_yields_default(self):
+        self.assertEqual(
+            config.load_compaction_keep_prompts(self._write("{}")),
+            config.COMPACTION_KEEP_PROMPTS,
+        )
+
+    def test_cap_loaded(self):
+        path = self._write('{"compaction": {"keep_prompts": 10}}')
+        self.assertEqual(config.load_compaction_keep_prompts(path), 10)
+
+    def test_null_yields_default(self):
+        path = self._write('{"compaction": {"keep_prompts": null}}')
+        self.assertEqual(
+            config.load_compaction_keep_prompts(path),
+            config.COMPACTION_KEEP_PROMPTS,
+        )
+
+    def test_missing_file_yields_default(self):
+        self.assertEqual(
+            config.load_compaction_keep_prompts("/no/such/config.json"),
+            config.COMPACTION_KEEP_PROMPTS,
+        )
+
+    def test_zero_disables_cap(self):
+        path = self._write('{"compaction": {"keep_prompts": 0}}')
+        self.assertEqual(config.load_compaction_keep_prompts(path), 0)
+
+    def test_bool_rejected(self):
+        path = self._write('{"compaction": {"keep_prompts": true}}')
+        with self.assertRaises(ValueError):
+            config.load_compaction_keep_prompts(path)
+
+    def test_string_rejected(self):
+        path = self._write('{"compaction": {"keep_prompts": "5"}}')
+        with self.assertRaises(ValueError):
+            config.load_compaction_keep_prompts(path)
+
+    def test_negative_rejected(self):
+        path = self._write('{"compaction": {"keep_prompts": -1}}')
+        with self.assertRaises(ValueError):
+            config.load_compaction_keep_prompts(path)
+
+    def test_non_object_section_rejected(self):
+        path = self._write('{"compaction": [1]}')
+        with self.assertRaises(ValueError):
+            config.load_compaction_keep_prompts(path)
+
+    def test_template_documents_section(self):
+        self.assertIn('"compaction"', config.render_config_template("/tmp/x.json"))
+
+
 class TestServeLimitsConfig(unittest.TestCase):
     """The ``serve`` section: per-run budgets for the resident server.
 

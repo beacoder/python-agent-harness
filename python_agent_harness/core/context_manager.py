@@ -91,14 +91,20 @@ class ContextManager:
     def compact(self) -> bool:
         """Compact the conversation; return True on success.
 
-        On success the history is replaced by the summary frame, every
-        real user prompt (nudges and other harness-injected messages
-        excluded), and a trailing resume message telling the model what
-        is already done — the summary and the prompts alone end on a
-        bare user request, which invites redoing finished work.
+        On success the history is replaced by the summary frame, the
+        most recent real user prompts (nudges and other
+        harness-injected messages excluded; the replay cap comes from
+        ``compaction.keep_prompts``), and a trailing resume message
+        telling the model what is already done — the summary and the
+        prompts alone end on a bare user request, which invites
+        redoing finished work.
         """
         loop = self.loop
-        prompts = user_prompt_texts(loop.messages)
+        prompts = user_prompt_texts(
+            loop.messages,
+            # getattr: test doubles may not build a full Session
+            getattr(loop.session, "compaction_keep_prompts", None),
+        )
         if not prompts:
             return False
         loop.session.compacting = True

@@ -390,6 +390,7 @@ def cmd_config(args: argparse.Namespace) -> int:
     default_agent = config.load_default_agent(path)
     print(f"default_agent: {default_agent or '(default: agent.md)'}")
     print(f"supervision.max_nudges: {config.load_max_nudges(path)}")
+    print(f"compaction.keep_prompts: {config.load_compaction_keep_prompts(path)}")
     max_rounds, timeout = config.load_headless_limits(path)
     if max_rounds is None and timeout is None:
         print(

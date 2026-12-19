@@ -529,6 +529,66 @@ class TestUserPromptTexts(unittest.TestCase):
         ]
         self.assertEqual(user_prompt_texts(msgs), ["hello world"])
 
+    def test_keep_none_falls_back_to_config_default(self):
+        """keep=None reads config.COMPACTION_KEEP_PROMPTS at call time
+        (so a config-file cap applies without touching every caller);
+        the config default is 5."""
+        msgs = [{"role": "user", "content": f"q{i}"} for i in range(8)]
+        with mock.patch.object(config, "COMPACTION_KEEP_PROMPTS", 5):
+            self.assertEqual(user_prompt_texts(msgs), [f"q{i}" for i in range(3, 8)])
+        with mock.patch.object(config, "COMPACTION_KEEP_PROMPTS", 0):
+            self.assertEqual(user_prompt_texts(msgs), [f"q{i}" for i in range(8)])
+
+    def test_keep_zero_or_negative_disables_cap(self):
+        """0 and negative mean "no cap" (and must not index past the end
+        of the reminder-flag list)."""
+        msgs = [{"role": "user", "content": f"q{i}"} for i in range(8)]
+        self.assertEqual(user_prompt_texts(msgs, keep=0), [f"q{i}" for i in range(8)])
+        self.assertEqual(user_prompt_texts(msgs, keep=-1), [f"q{i}" for i in range(8)])
+
+    def test_keep_keeps_most_recent(self):
+        """The cap replays only the KEEP most recent prompts, oldest
+        dropped first; with fewer prompts than the cap nothing changes."""
+        msgs = [{"role": "user", "content": f"q{i}"} for i in range(8)]
+        self.assertEqual(user_prompt_texts(msgs, keep=5), [f"q{i}" for i in range(3, 8)])
+        self.assertEqual(user_prompt_texts(msgs, keep=10), [f"q{i}" for i in range(8)])
+
+    def test_keep_counts_only_surviving_prompts(self):
+        """The cap applies AFTER the filters: dropped nudges/summary
+        frames do not consume budget, and the newest mode reminders stay
+        in the kept batch even when a cap would cut them."""
+        frame = config.COMPACT_HEADER + "old" + config.COMPACT_SEPARATOR
+        msgs = [
+            {"role": "user", "content": frame},
+            {"role": "user", "content": config.NUDGE_MESSAGE},
+            {"role": "user", "content": "old request"},
+            {"role": "user", "content": "newer request"},
+            {"role": "user", "content": "<system-reminder>\nPlan mode ACTIVE."},
+        ]
+        self.assertEqual(
+            user_prompt_texts(msgs, keep=2),
+            ["newer request", "<system-reminder>\nPlan mode ACTIVE."],
+        )
+
+    def test_keep_never_splits_reminder_batch(self):
+        """A real prompt can follow the mode-reminder batch (plan approval,
+        then the user's next request); the cut must not land inside the
+        batch and leave partial mode context."""
+        msgs = [
+            {"role": "user", "content": "early request"},
+            {"role": "user", "content": "<system-reminder>\nPlan mode ACTIVE."},
+            {"role": "user", "content": "<system-reminder>\nPlan file: /tmp/x/PLAN.md"},
+            {"role": "user", "content": "do it now"},
+        ]
+        self.assertEqual(
+            user_prompt_texts(msgs, keep=2),
+            [
+                "<system-reminder>\nPlan mode ACTIVE.",
+                "<system-reminder>\nPlan file: /tmp/x/PLAN.md",
+                "do it now",
+            ],
+        )
+
 
 class TestCompactedMessages(unittest.TestCase):
     """The post-compaction history: summary frame, preserved prompts and

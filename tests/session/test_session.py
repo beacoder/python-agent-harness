@@ -1,6 +1,7 @@
 """Session unit tests: dir discovery, plan-mode guards, skills,
 auto-save/title/cancel edge cases, compact/summarize failure paths."""
 
+import json
 import os
 import sys
 import tempfile
@@ -922,6 +923,54 @@ class TestCompactConversation(unittest.TestCase):
         ok, msg = session.compact_conversation()
         self.assertFalse(ok)
         self.assertEqual(msg, "Nothing to compact.")
+
+    def test_replay_cap_loaded_at_startup(self):
+        """The cap is read once at Session construction from the config
+        file's ``compaction.keep_prompts``; /compact replays only the
+        most recent prompts."""
+        fd, path = tempfile.mkstemp(suffix=".json")
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump({"compaction": {"keep_prompts": 2}}, f)
+        self.addCleanup(os.unlink, path)
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        session = Session(
+            project_dir=tmp.name,
+            client=FakeClient([]),
+            model="gpt-5-mini",
+            model_profiles={},
+            config_path=path,
+        )
+        self.addCleanup(session.close)
+        self.assertEqual(session.compaction_keep_prompts, 2)
+        session.tools_enabled = False
+        session.last_messages = [
+            Message(role="user", content="first"),
+            Message(role="user", content="second"),
+            Message(role="user", content="third"),
+        ]
+        ok, _ = session.compact_conversation()
+        self.assertTrue(ok)
+        self.assertEqual([m.text() for m in session.last_messages[1:]], ["second", "third"])
+
+    def test_malformed_cap_raises_at_construction(self):
+        """A malformed ``compaction`` section must surface at Session
+        construction, not mid-run when the auto-compaction fires
+        (the WAIT handler calls compact() outside any try/except)."""
+        fd, path = tempfile.mkstemp(suffix=".json")
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump({"compaction": {"keep_prompts": "five"}}, f)
+        self.addCleanup(os.unlink, path)
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        with self.assertRaises(ValueError):
+            Session(
+                project_dir=tmp.name,
+                client=FakeClient([]),
+                model="gpt-5-mini",
+                model_profiles={},
+                config_path=path,
+            )
 
     def test_compaction_in_progress(self):
         session = RecordingSession()

@@ -542,12 +542,21 @@ def _is_mode_reminder_text(text: str) -> bool:
     return is_mode_reminder_text(text)
 
 
-def user_prompt_texts(messages: list) -> list[str]:
+def user_prompt_texts(messages: list, keep: int | None = None) -> list[str]:
     """Every user prompt in *messages*, oldest first.
 
     Used by the compaction flows to rebuild the conversation after a
-    summary: the compacted frame is followed by every prompt, so the
+    summary: the compacted frame is followed by the prompts, so the
     actual requests survive compaction.
+
+    *keep* caps the replay to the most recent prompts (call sites load
+    the cap from the config file; ``None`` falls back to
+    ``config.COMPACTION_KEEP_PROMPTS``).  ``0`` (or negative) disables
+    the cap -- the summary may compress away early constraints (paths,
+    formats, "don't touch X") that only the verbatim prompt preserves.
+    The cap applies AFTER the filters below, so the kept batch is
+    always real user requests, and the latest mode-reminder batch is
+    kept whole (never split by the cut).
 
     Accepts Message objects or OpenAI-style dicts.  Excludes:
     - nudges (the completion-supervision message — never user input)
@@ -589,6 +598,7 @@ def user_prompt_texts(messages: list) -> list[str]:
     else:
         batch_start = -1
     prompts: list[str] = []
+    prompts_are_reminders: list[bool] = []
     for i, msg in enumerate(messages):
         if _message_role(msg) != "user":
             continue
@@ -608,6 +618,17 @@ def user_prompt_texts(messages: list) -> list[str]:
         if is_reminder[i] and not (batch_start <= i <= last_reminder):
             continue
         prompts.append(text)
+        prompts_are_reminders.append(bool(is_reminder[i]))
+    if keep is None:
+        keep = config.COMPACTION_KEEP_PROMPTS
+    if keep > 0 and len(prompts) > keep:
+        start = len(prompts) - keep
+        # never split the latest mode-reminder batch: a real prompt can
+        # follow it (the plan approval, then the user's next request), so
+        # the cut can land inside the batch and leave partial mode context
+        while start > 0 and prompts_are_reminders[start - 1]:
+            start -= 1
+        prompts = prompts[start:]
     return prompts
 
 
@@ -643,7 +664,8 @@ def compacted_messages(summary: str, prompts: list[str], resume: bool = False) -
 
     The summary lives in the user turn (the system prompt is passed
     separately and stays untouched); *prompts* are the real user
-    requests (see ``user_prompt_texts``) that must survive compaction.
+    requests (see ``user_prompt_texts``) that survive compaction,
+    capped to the most recent ones by the caller.
 
     *resume* appends ``config.RESUME_MESSAGE`` (flagged ``injected``, so
     the TUI and the filters skip it) after the prompts: without it the

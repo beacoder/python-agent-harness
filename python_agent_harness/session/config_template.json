@@ -27,6 +27,10 @@
     "_comment": "Completion supervision: how many times the harness nudges the model back to work when it stops with a terminal answer. The budget is PER TOOL ROUND (it resets on every tool round), so the effective cap is max_nudges x tool rounds. Default 1 suits a model that rarely stops early; raise it for a weaker model, or set 0 to disable. Each nudge costs one extra LLM round.",
     "max_nudges": 1
   },
+  "compaction": {
+    "_comment": "keep_prompts caps how many of the most recent user prompts the compacted history replays (older drop; the summary carries their intent). 0 keeps every prompt. Default 5; raise it if summaries lose early constraints.",
+    "keep_prompts": 5
+  },
   "subagent_llm": {
     "_comment": "Optional overrides for sub-agent (Agent tool) requests, e.g. a cheaper model. Every key is optional; unset keys inherit the main llm settings above. Set 'profile' to a name from the 'models' section to reuse a model profile (profile settings win over explicit keys below).",
     "profile": null,

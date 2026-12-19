@@ -128,6 +128,10 @@ class Session:
         # Config file path (None = default resolution) — /model re-reads
         # the ``models`` section from it on every invocation
         self.config_path = config_path
+        # Compaction's user-prompt replay cap, loaded once here so a
+        # malformed ``compaction`` section surfaces at session start,
+        # not mid-run when the auto-compaction fires (like max_nudges).
+        self.compaction_keep_prompts = config.load_compaction_keep_prompts(config_path)
         # Sub-agent LLM: a dedicated client (base_url/api_key/model/
         # timeout) and per-request options when a different LLM is
         # configured for sub-agents (mirrors gptel-agent-harness-
@@ -1209,12 +1213,13 @@ class Session:
         Mirrors gptel-agent-harness-commands-compact-buffer: the whole
         conversation is sent as the user message with the compact prompt
         as system (tools/stream disabled); on success the conversation is
-        replaced by the summary frame followed by every real user prompt
-        (nudges and other harness-injected messages excluded), so the
-        actual requests survive the compaction.  The automatic path
-        (``AgentLoop.compact``) does the same and resumes the run; the
-        manual command just replaces the history and waits for the next
-        user message.
+        replaced by the summary frame followed by the most recent real
+        user prompts (nudges and other harness-injected messages
+        excluded; the replay cap comes from ``compaction.keep_prompts``),
+        so the actual requests survive the compaction.  The automatic
+        path (``AgentLoop.compact``) does the same and resumes the run;
+        the manual command just replaces the history and waits for the
+        next user message.
         """
         from ..prompts import compact_summary, compacted_messages, user_prompt_texts
 
@@ -1239,7 +1244,9 @@ class Session:
             # prompt is passed separately and stays untouched), matching
             # the elisp flow where the compacted summary is plain buffer
             # text sent as the user prompt.
-            self.last_messages = compacted_messages(summary, user_prompt_texts(messages))
+            self.last_messages = compacted_messages(
+                summary, user_prompt_texts(messages, self.compaction_keep_prompts)
+            )
             self.flush_auto_save(self.last_messages)
             self.notify("compact")
             return True, "Session compacted successfully."

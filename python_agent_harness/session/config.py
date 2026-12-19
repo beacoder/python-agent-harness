@@ -94,6 +94,11 @@ RESUME_MESSAGE = (
     "Review which parts of the request above are already done "
     "and continue with the unfinished ones."
 )
+# Cap on how many of the most recent user prompts the compacted history
+# replays (older ones drop; the summary carries their intent).  0 keeps
+# every prompt -- the summary may compress away early constraints only
+# the verbatim prompt preserves.  Configured via ``compaction.keep_prompts``.
+COMPACTION_KEEP_PROMPTS = 5
 
 # ---- token calibration ----------------------------------------------------
 CALIBRATION_MIN = 0.5
@@ -555,6 +560,34 @@ def load_max_nudges(path: str | os.PathLike | None = None) -> int:
     if val < 0:
         raise ValueError(
             f"config file {_config_path(path)}: supervision.max_nudges must not be negative"
+        )
+    return val
+
+
+def load_compaction_keep_prompts(path: str | os.PathLike | None = None) -> int:
+    """Prompt-replay cap from the config file's ``compaction`` object.
+
+    ``compaction.keep_prompts`` caps how many of the most recent user
+    prompts survive compaction; ``0`` keeps every prompt.  A missing
+    file/section or unreadable JSON yields ``COMPACTION_KEEP_PROMPTS``;
+    a malformed section, non-integer, or negative value raises
+    ValueError so config errors surface at session start.
+    """
+    try:
+        data = _read_config(path)
+    except ValueError:
+        return COMPACTION_KEEP_PROMPTS
+    section = _object_section(data, "compaction", path)
+    val = section.get("keep_prompts")
+    if val is None:
+        return COMPACTION_KEEP_PROMPTS
+    if isinstance(val, bool) or not isinstance(val, int):
+        raise ValueError(
+            f"config file {_config_path(path)}: compaction.keep_prompts must be an integer"
+        )
+    if val < 0:
+        raise ValueError(
+            f"config file {_config_path(path)}: compaction.keep_prompts must not be negative"
         )
     return val
 
