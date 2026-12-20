@@ -1246,6 +1246,7 @@ class RenderMixin:
         agent_style = "bold magenta" if custom_agent else "dim"
         ratio = self._controller.context_ratio
         ctx = ""
+        hit_suffix = ""
         if ratio is not None:
             pct = round(ratio * 100)
             trigger = round(config.CONTEXT_TRIGGER * 100)
@@ -1258,17 +1259,21 @@ class RenderMixin:
                 usage = self.usage
             hit = usage.get("cache_hit_pct") if isinstance(usage, dict) else None
             if hit is not None:
-                ctx = f"{ctx[:-1]}, Hit:{hit:g}%]"
+                hit_suffix = f", Hit:{hit:g}%"
         # Budget the prefix so it cannot wrap by itself: the status takes
         # at least _MIN_STATUS_CELLS of line 1, and the bar is at most two
-        # lines.  On a narrow terminal drop the context gauge first, then
-        # shorten the agent name (a long profile name must not push the
-        # bar to three rows); the mode tag is never dropped.
+        # lines.  On a narrow terminal drop the optional Hit: gauge first,
+        # then the context gauge, then shorten the agent name (a long
+        # profile name must not push the bar to three rows); the mode tag
+        # is never dropped.
         width = self.console.width or 80
         budget = max(1, width - _MIN_STATUS_CELLS)
         name_cells = budget - cell_len(mode_display) - 2  # " @" + one cell left
         agent_display = f" @{_truncate_cells(display_name, name_cells)}" if name_cells > 1 else ""
-        if ctx and cell_len(mode_display) + cell_len(agent_display) + cell_len(ctx) > budget:
+        used = cell_len(mode_display) + cell_len(agent_display)
+        if ctx and used + cell_len(ctx) + cell_len(hit_suffix) <= budget:
+            ctx = f"{ctx[:-1]}{hit_suffix}]"
+        elif ctx and used + cell_len(ctx) > budget:
             ctx = ""
         t = Text()
         t.append(mode_display, style=mode_style)

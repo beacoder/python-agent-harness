@@ -154,6 +154,7 @@ CAPABILITIES = (
     "shutdown",  # graceful drain, final result then EOF
     "ask_id",  # ask lines carry an id that `answer` may echo
     "usage_notify",  # per-round notify kind "usage" during a run
+    "usage_cache",  # usage carries {"cached", "cache_hit_pct"}
     "error_codes",  # result errors carry a structured {"code", "message"}
     "per_run_budget",  # sandbox-side max_rounds / timeout per submit
     "signal_drain",  # SIGINT/SIGTERM drain, emitting a final result

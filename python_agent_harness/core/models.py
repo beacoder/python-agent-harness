@@ -321,7 +321,13 @@ class Usage:
 
 
 def cache_hit_pct(cached: int, total: int) -> float | None:
-    """Hit percentage, one decimal (e.g. 90.5); None when total <= 0."""
+    """Hit percentage, one decimal (e.g. 90.5); None when total <= 0.
+
+    Clamped to ``[0, 100]``: a provider can report an inconsistent
+    pair (e.g. ``cached`` larger than the prompt, or negative), and a
+    percentage outside that range is meaningless on the wire and can
+    also blow the TUI status bar's width budget.
+    """
     if total <= 0:
         return None
-    return round(cached / total * 100, 1)
+    return round(max(0, min(cached, total)) / total * 100, 1)

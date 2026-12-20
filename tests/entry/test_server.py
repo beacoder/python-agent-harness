@@ -1941,6 +1941,9 @@ class TestHelloNegotiation(ServerTestBase):
         self.assertIn("hello", CAPABILITIES)
         self.assertIn("op_id", CAPABILITIES)
 
+    def test_usage_cache_is_advertised_as_a_capability(self) -> None:
+        self.assertIn("usage_cache", CAPABILITIES)
+
     def test_a_shared_version_is_confirmed(self) -> None:
         server = self._server()
         lines = self._hello(server, {"op": "hello", "protocol_versions": [1, 2]})

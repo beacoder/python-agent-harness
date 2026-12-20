@@ -224,15 +224,21 @@ def _cached_tokens(u: dict[str, Any]) -> int:
 
     Providers disagree on the key: OpenAI nests it under
     ``prompt_tokens_details.cached_tokens``, DeepSeek uses a flat
-    ``prompt_cache_hit_tokens``, Anthropic-style payloads use
-    ``cache_read_input_tokens``.  First present integer wins; booleans
+    ``prompt_cache_hit_tokens``.  First present integer wins; booleans
     are rejected.  Like ``extract_reasoning``, the single place that
     knows the variants — the parsers must not open-code the keys.
+
+    Anthropic's ``cache_read_input_tokens`` is deliberately NOT
+    accepted: this client only speaks OpenAI-compatible endpoints, and
+    Anthropic's ``input_tokens`` EXCLUDES cache reads — feeding that
+    pair to ``cache_hit_pct`` (which divides by ``prompt_tokens``,
+    inclusive by the OpenAI/DeepSeek convention) would report a hit
+    rate well over 100%.
     """
     for source in (u.get("prompt_tokens_details"), u):
         if not isinstance(source, dict):
             continue
-        for key in ("cached_tokens", "prompt_cache_hit_tokens", "cache_read_input_tokens"):
+        for key in ("cached_tokens", "prompt_cache_hit_tokens"):
             value = source.get(key)
             if isinstance(value, (int, float)) and not isinstance(value, bool):
                 return int(value)

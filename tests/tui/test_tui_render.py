@@ -121,6 +121,19 @@ class TestTuiRender(unittest.TestCase):
         tui2.console.print(tui2._status_bar())
         self.assertNotIn("Hit:", buf2.getvalue())
 
+    def test_status_bar_drops_hit_before_ctx_on_narrow_terminal(self):
+        """The optional Hit: gauge goes first; the Ctx gauge survives."""
+        tui, buf = make_tui()
+        tui._on_notify(
+            "usage",
+            {"input": 1000, "output": 10, "rounds": 2, "cached": 999, "cache_hit_pct": 99.9},
+        )
+        tui.console.width = 50
+        tui.console.print(tui._status_bar())
+        out = buf.getvalue()
+        self.assertIn("Ctx:", out)
+        self.assertNotIn("Hit:", out)
+
     def test_status_bar_pinned_on_top(self):
         """The status bar must come BEFORE the conversation panel so a
         tall panel can't push it off the bottom of the terminal."""

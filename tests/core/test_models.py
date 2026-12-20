@@ -253,6 +253,11 @@ class TestToolSpecAndUsage(unittest.TestCase):
         self.assertIsNone(cache_hit_pct(0, 0))
         self.assertIsNone(cache_hit_pct(10, 0))
 
+    def test_cache_hit_pct_clamped_to_range(self):
+        """Inconsistent provider pairs (cached > total, negatives) clamp."""
+        self.assertEqual(cache_hit_pct(150, 100), 100.0)
+        self.assertEqual(cache_hit_pct(-10, 100), 0.0)
+
 
 class TestDisplayArgs(unittest.TestCase):
     """display_args builds the short tool-call labels shown by the TUI

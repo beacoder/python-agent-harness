@@ -111,7 +111,7 @@ class TestClientStreaming(unittest.TestCase):
         self.assertEqual(usage.cache_hit_pct, 0.0)
 
     def test_usage_cache_hit_variants_sync(self):
-        """Non-streaming: DeepSeek's flat and Anthropic-style keys both parse."""
+        """Non-streaming: DeepSeek's flat key and OpenAI's nested detail both parse."""
         fake_openai_server.reset_state()
         fake_openai_server.NON_STREAM_SEQUENCE = [
             {
@@ -127,7 +127,7 @@ class TestClientStreaming(unittest.TestCase):
                 "usage": {
                     "prompt_tokens": 300,
                     "completion_tokens": 1,
-                    "cache_read_input_tokens": 250,
+                    "prompt_tokens_details": {"cached_tokens": 250},
                 },
             },
         ]
@@ -140,6 +140,29 @@ class TestClientStreaming(unittest.TestCase):
             fake_openai_server.reset_state()
         self.assertEqual((u1.cached_tokens, u1.cache_hit_pct), (150, 75.0))
         self.assertEqual((u2.cached_tokens, u2.cache_hit_pct), (250, round(250 / 300 * 100, 1)))
+
+    def test_usage_ignores_anthropic_cache_read_input_tokens(self):
+        """The Anthropic key is not accepted: input_tokens there excludes
+        cache reads, so dividing by it would exceed 100%."""
+        fake_openai_server.reset_state()
+        fake_openai_server.NON_STREAM_SEQUENCE = [
+            {
+                "choices": [{"message": {"role": "assistant", "content": "a"}}],
+                "usage": {
+                    "input_tokens": 10,
+                    "output_tokens": 1,
+                    "cache_read_input_tokens": 1000,
+                },
+            },
+        ]
+        c = make_client()
+        try:
+            _, usage = c.chat([Message(role="user", content="hi")], stream=False)
+        finally:
+            c.close()
+            fake_openai_server.reset_state()
+        self.assertEqual(usage.cached_tokens, 0)
+        self.assertEqual(usage.cache_hit_pct, 0.0)
 
     def test_reasoning_key_streamed_and_captured(self):
         """Backends that stream reasoning under ``reasoning`` (Qwen)
