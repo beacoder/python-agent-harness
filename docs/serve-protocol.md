@@ -29,6 +29,9 @@ agent → host: {"protocol": V, "type": "ready", "pid": ...,
               {"protocol": V, "seq": N, "type": "result", "run_id": ...,
                "answer": ..., "errors": [{"code", "message"}],
                "error_messages": [...], "usage": {...}, "cancelled": bool}
+              ...  usage carries {"input", "output", "rounds", "cached",
+                   "cache_hit_pct"}; cache_hit_pct is None when no input
+                   tokens were billed
               {"protocol": V, "type": "error",
                "error": {"code": "protocol", "message": ...},
                "message": ...}                      protocol failures

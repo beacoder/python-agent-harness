@@ -77,6 +77,70 @@ class TestClientStreaming(unittest.TestCase):
         )
         c.close()
 
+    def test_usage_cache_hit_variants_streamed(self):
+        """OpenAI-style nested cache data lands in cached_tokens/cache_hit_pct."""
+        fake_openai_server.reset_state()
+        fake_openai_server.STREAM_CHUNKS = [
+            {"choices": [{"delta": {"content": "hi"}}]},
+            {
+                "choices": [{"delta": {}}],
+                "usage": {
+                    "prompt_tokens": 100,
+                    "completion_tokens": 3,
+                    "prompt_tokens_details": {"cached_tokens": 90},
+                },
+            },
+        ]
+        c = make_client()
+        try:
+            _, usage = c.chat([Message(role="user", content="hi")])
+        finally:
+            c.close()
+            fake_openai_server.reset_state()
+        self.assertEqual(usage.cached_tokens, 90)
+        self.assertEqual(usage.cache_hit_pct, 90.0)
+
+    def test_usage_without_cache_fields_defaults_to_zero(self):
+        """No cache data: cached_tokens 0 and pct 0.0 (input present)."""
+        c = make_client()
+        try:
+            _, usage = c.chat([Message(role="user", content="hi")])
+        finally:
+            c.close()
+        self.assertEqual(usage.cached_tokens, 0)
+        self.assertEqual(usage.cache_hit_pct, 0.0)
+
+    def test_usage_cache_hit_variants_sync(self):
+        """Non-streaming: DeepSeek's flat and Anthropic-style keys both parse."""
+        fake_openai_server.reset_state()
+        fake_openai_server.NON_STREAM_SEQUENCE = [
+            {
+                "choices": [{"message": {"role": "assistant", "content": "a"}}],
+                "usage": {
+                    "prompt_tokens": 200,
+                    "completion_tokens": 1,
+                    "prompt_cache_hit_tokens": 150,
+                },
+            },
+            {
+                "choices": [{"message": {"role": "assistant", "content": "b"}}],
+                "usage": {
+                    "prompt_tokens": 300,
+                    "completion_tokens": 1,
+                    "cache_read_input_tokens": 250,
+                },
+            },
+        ]
+        c = make_client()
+        try:
+            _, u1 = c.chat([Message(role="user", content="hi")], stream=False)
+            _, u2 = c.chat([Message(role="user", content="hi")], stream=False)
+        finally:
+            c.close()
+            fake_openai_server.reset_state()
+        self.assertEqual((u1.cached_tokens, u1.cache_hit_pct), (150, 75.0))
+        self.assertEqual((u2.cached_tokens, u2.cache_hit_pct), (250, round(250 / 300 * 100, 1)))
+
     def test_reasoning_key_streamed_and_captured(self):
         """Backends that stream reasoning under ``reasoning`` (Qwen)
         must be captured like ``reasoning_content``."""

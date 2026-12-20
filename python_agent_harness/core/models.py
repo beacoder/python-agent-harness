@@ -310,3 +310,18 @@ class ToolSpec:
 class Usage:
     input_tokens: int = 0
     output_tokens: int = 0
+    # prompt tokens served from the provider cache; prompt_tokens
+    # INCLUDES these, hence the denominator in cache_hit_pct.
+    cached_tokens: int = 0
+
+    @property
+    def cache_hit_pct(self) -> float | None:
+        """Cache-hit percentage over input tokens; None without a denominator."""
+        return cache_hit_pct(self.cached_tokens, self.input_tokens)
+
+
+def cache_hit_pct(cached: int, total: int) -> float | None:
+    """Hit percentage, one decimal (e.g. 90.5); None when total <= 0."""
+    if total <= 0:
+        return None
+    return round(cached / total * 100, 1)

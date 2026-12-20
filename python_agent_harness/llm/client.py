@@ -219,6 +219,26 @@ def _error_text(data: dict[str, Any]) -> str | None:
     return str(err)
 
 
+def _cached_tokens(u: dict[str, Any]) -> int:
+    """Prompt tokens served from the provider cache, 0 when absent.
+
+    Providers disagree on the key: OpenAI nests it under
+    ``prompt_tokens_details.cached_tokens``, DeepSeek uses a flat
+    ``prompt_cache_hit_tokens``, Anthropic-style payloads use
+    ``cache_read_input_tokens``.  First present integer wins; booleans
+    are rejected.  Like ``extract_reasoning``, the single place that
+    knows the variants — the parsers must not open-code the keys.
+    """
+    for source in (u.get("prompt_tokens_details"), u):
+        if not isinstance(source, dict):
+            continue
+        for key in ("cached_tokens", "prompt_cache_hit_tokens", "cache_read_input_tokens"):
+            value = source.get(key)
+            if isinstance(value, (int, float)) and not isinstance(value, bool):
+                return int(value)
+    return 0
+
+
 def _retry_delay(
     attempt: int,
     retry_after: str | None,
@@ -1140,6 +1160,7 @@ class Client:
                     usage.output_tokens = int(
                         u.get("completion_tokens") or u.get("output_tokens") or 0
                     )
+                    usage.cached_tokens = _cached_tokens(u)
                 choices = data.get("choices") or []
                 if not choices:
                     continue
@@ -1193,6 +1214,7 @@ class Client:
         if u:
             usage.input_tokens = int(u.get("prompt_tokens") or u.get("input_tokens") or 0)
             usage.output_tokens = int(u.get("completion_tokens") or u.get("output_tokens") or 0)
+            usage.cached_tokens = _cached_tokens(u)
         content_parts: list[str] = []
         reasoning_parts: list[str] = []
         reasoning_field: str | None = None

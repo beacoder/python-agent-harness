@@ -301,7 +301,10 @@ class TestSubmit(ServerTestBase):
         self.assertEqual(lines[0]["run_id"], "r1")
         self.assertEqual(lines[-1]["run_id"], "r1")
         self.assertEqual(lines[-1]["answer"], "answer to: hello")
-        self.assertEqual(lines[-1]["usage"], {"input": 1, "output": 2, "rounds": 3})
+        self.assertEqual(
+            lines[-1]["usage"],
+            {"input": 1, "output": 2, "rounds": 3, "cached": 0, "cache_hit_pct": 0.0},
+        )
         self.assertEqual(lines[-1]["model"], "m-test")
         self.assertFalse(lines[-1]["cancelled"])
 
@@ -315,7 +318,10 @@ class TestSubmit(ServerTestBase):
         server = self._server()
         self.controller.reset_usage_on_submit = True
         lines = self._submit_and_wait(server)
-        self.assertEqual(lines[-1]["usage"], {"input": 5, "output": 7, "rounds": 2})
+        self.assertEqual(
+            lines[-1]["usage"],
+            {"input": 5, "output": 7, "rounds": 2, "cached": 0, "cache_hit_pct": 0.0},
+        )
 
     def test_submit_requires_run_id(self):
         server = self._server()
@@ -860,7 +866,10 @@ class TestServerView(unittest.TestCase):
         """Non-numeric/bool usage entries are ignored; missing dict -> None."""
         server = ServerTestBase._server(self)
         self.session.usage_totals = {"input": "x", "output": True, "rounds": 2.9}
-        self.assertEqual(server._usage_snapshot(), {"input": 0, "output": 0, "rounds": 2})
+        self.assertEqual(
+            server._usage_snapshot(),
+            {"input": 0, "output": 0, "rounds": 2, "cached": 0, "cache_hit_pct": None},
+        )
         self.session.usage_totals = None
         self.assertIsNone(server._usage_snapshot())
 
@@ -1744,7 +1753,7 @@ class IncrementalUsageTests(unittest.TestCase):
         inputs = [u["input"] for u in usage]
         self.assertEqual(inputs, sorted(inputs), "input tokens must never decrease")
         for u in usage:
-            self.assertEqual(set(u), {"input", "output", "rounds"})
+            self.assertEqual(set(u), {"input", "output", "rounds", "cached", "cache_hit_pct"})
 
     def test_usage_snapshot_is_not_the_live_dict(self):
         """A snapshot, not a reference: a host must not see it mutate."""

@@ -78,6 +78,8 @@ class Tui(RenderMixin, InputMixin, CommandMixin):
         self._data_event = threading.Event()
         self._history_cache: list[Any] | None = None
         self._history_dirty = True
+        # Latest usage snapshot for the status bar's Hit: gauge.
+        self.usage: dict | None = None
         # wall-clock start of each round (one per user run), for the dump's
         # separators
         self._round_times: list[float] = []
@@ -270,6 +272,11 @@ class Tui(RenderMixin, InputMixin, CommandMixin):
         elif kind == "save-error":
             with self.lock:
                 self.status = " auto-save failed"
+        elif kind == "usage":
+            # Latest snapshot for the Hit: gauge; status untouched so the
+            # spinner text survives.
+            with self.lock:
+                self.usage = data if isinstance(data, dict) else None
         elif kind == "run_done":
             with self.lock:
                 self.status = " done"
@@ -374,6 +381,8 @@ class Tui(RenderMixin, InputMixin, CommandMixin):
         self.reasoning_text = ""
         self.status = " running"
         self._current_tool = ""
+        # a fresh run swaps in zeroed totals: don't show the last run's hit
+        self.usage = None
         # a superseded run's "hook ended" notifies are fenced off: never
         # let a stale count pin the status bar
         self._hooks_active = 0

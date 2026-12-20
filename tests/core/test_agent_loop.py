@@ -2018,6 +2018,37 @@ class TestRunBudgetsAndUsage(unittest.TestCase):
         self.assertEqual(totals["input"], 200)
         self.assertGreaterEqual(totals["rounds"], 2)
         self.assertEqual(totals["output"], 0)
+        # FakeClient reports no cached tokens: 0.0, not None.
+        self.assertEqual(totals["cached"], 0)
+
+    def test_usage_totals_accumulate_cached_and_publish_pct(self):
+        """Cached tokens accumulate; the notify snapshot carries the hit percentage."""
+        session = RecordingSession()
+        session.tools_enabled = True
+        session.client.script = [
+            (
+                "working",
+                [ToolCall(id="1", name="Read", arguments='{"path": "/tmp/x.py"}')],
+            ),
+            "done",
+        ]
+        real_chat = session.client.chat
+
+        def chat_with_cache(*args, **kwargs):
+            msg, usage = real_chat(*args, **kwargs)
+            if usage.input_tokens:
+                usage.cached_tokens = 80
+            return msg, usage
+
+        session.client.chat = chat_with_cache
+        seen: list[dict] = []
+        session.notify = lambda kind, data=None: seen.append(data) if kind == "usage" else None
+        AgentLoop(session, messages=[Message(role="user", content="hi")]).run()
+        totals = session.usage_totals
+        # a nudge can add a zero-usage re-request, as with input
+        self.assertGreaterEqual(totals["cached"], 160)
+        self.assertEqual(set(seen[-1]), {"input", "output", "rounds", "cached", "cache_hit_pct"})
+        self.assertEqual(seen[-1]["cache_hit_pct"], round(160 / totals["input"] * 100, 1))
 
     def test_usage_totals_missing_attribute_is_tolerated(self):
         """Duck-typed sessions without usage_totals (older embedders,

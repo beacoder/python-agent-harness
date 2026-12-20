@@ -22,7 +22,7 @@ import sys
 import threading
 from typing import Any, TextIO
 
-from ..core.models import api_safe
+from ..core.models import api_safe, cache_hit_pct
 from ..session.session import Session
 from .controller import Controller, final_answer_text  # noqa: F401  (re-exported)
 from .view import FilteredDeltaStream
@@ -134,7 +134,7 @@ def _cancelled_now(session: Any) -> bool:
 
 
 def usage_snapshot(session: Any) -> dict[str, Any] | None:
-    """Cumulative input/output tokens and rounds of the current run.
+    """Cumulative input/output/cached tokens, hit percentage and rounds.
 
     Reads the CURRENT ``usage_totals`` (``Controller.submit`` swaps in a
     fresh dict per run, so a reference captured before submit would
@@ -143,12 +143,13 @@ def usage_snapshot(session: Any) -> dict[str, Any] | None:
     totals = getattr(session, "usage_totals", None)
     if not isinstance(totals, dict):
         return None
-    usage: dict[str, Any] = {"input": 0, "output": 0, "rounds": 0}
+    usage: dict[str, Any] = {"input": 0, "output": 0, "rounds": 0, "cached": 0}
     with totals.get("_lock", threading.Lock()):
-        for key in ("input", "output", "rounds"):
+        for key in ("input", "output", "rounds", "cached"):
             value = totals.get(key)
             if isinstance(value, (int, float)) and not isinstance(value, bool):
                 usage[key] = int(value)
+    usage["cache_hit_pct"] = cache_hit_pct(usage["cached"], usage["input"])
     return usage
 
 

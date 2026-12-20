@@ -564,13 +564,21 @@ class TestUsageSnapshot(unittest.TestCase):
         totals = {"input": 12, "output": 3.0, "rounds": True, "_lock": threading.Lock()}
         self.assertEqual(
             usage_snapshot(SimpleNamespace(usage_totals=totals)),
-            {"input": 12, "output": 3, "rounds": 0},
+            {"input": 12, "output": 3, "rounds": 0, "cached": 0, "cache_hit_pct": 0.0},
         )
 
     def test_missing_lock_and_keys_default_to_zero(self):
         self.assertEqual(
             usage_snapshot(SimpleNamespace(usage_totals={})),
-            {"input": 0, "output": 0, "rounds": 0},
+            {"input": 0, "output": 0, "rounds": 0, "cached": 0, "cache_hit_pct": None},
+        )
+
+    def test_cache_hit_pct_computed_from_totals(self):
+        """The percentage is computed from the snapshot totals."""
+        totals = {"input": 500, "output": 42, "cached": 400, "rounds": 3}
+        self.assertEqual(
+            usage_snapshot(SimpleNamespace(usage_totals=totals))["cache_hit_pct"],
+            80.0,
         )
 
     def _lines(self, out: io.StringIO) -> list[dict]:
@@ -889,7 +897,7 @@ class TestRunHeadlessJsonl(unittest.TestCase):
                 "errors": [],
                 "error_messages": [],
                 "cancelled": False,
-                "usage": {"input": 0, "output": 0, "rounds": 0},
+                "usage": {"input": 0, "output": 0, "rounds": 0, "cached": 0, "cache_hit_pct": None},
                 "model": "m-test",
             },
         )
@@ -1002,7 +1010,7 @@ class TestRunHeadlessJsonl(unittest.TestCase):
                 "errors": [{"code": "restore", "message": "restore failed"}],
                 "error_messages": ["restore failed"],
                 "cancelled": False,
-                "usage": {"input": 0, "output": 0, "rounds": 0},
+                "usage": {"input": 0, "output": 0, "rounds": 0, "cached": 0, "cache_hit_pct": None},
                 "model": "m-test",
             },
         )
@@ -1214,7 +1222,10 @@ class TestProtocolHardening(unittest.TestCase):
             rc = run_headless_jsonl(session, "hi", out=out)
         self.assertEqual(rc, 0)
         result = json.loads(out.getvalue().splitlines()[-1])
-        self.assertEqual(result["usage"], {"input": 120, "output": 45, "rounds": 2})
+        self.assertEqual(
+            result["usage"],
+            {"input": 120, "output": 45, "rounds": 2, "cached": 0, "cache_hit_pct": 0.0},
+        )
         self.assertEqual(result["model"], "m-test")
         self.assertIs(result["cancelled"], False)
 
@@ -1293,7 +1304,10 @@ class TestProtocolHardening(unittest.TestCase):
             rc = run_headless_jsonl(session, "hi", out=out)
         self.assertEqual(rc, 0)
         result = json.loads(out.getvalue().splitlines()[-1])
-        self.assertEqual(result["usage"], {"input": 500, "output": 42, "rounds": 3})
+        self.assertEqual(
+            result["usage"],
+            {"input": 500, "output": 42, "rounds": 3, "cached": 0, "cache_hit_pct": 0.0},
+        )
 
     def test_cancel_produces_result_line_and_exit_1(self):
         session = self._session()

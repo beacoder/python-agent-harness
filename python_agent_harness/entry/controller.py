@@ -365,6 +365,7 @@ class Controller:
         self._session.usage_totals = {
             "input": 0,
             "output": 0,
+            "cached": 0,
             "rounds": 0,
             "_lock": threading.Lock(),
         }

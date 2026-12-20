@@ -15,6 +15,7 @@ from python_agent_harness.core.models import (
     ToolSpec,
     Usage,
     arg_repr,
+    cache_hit_pct,
     display_args,
     ensure_unique_tool_call_ids,
     extract_reasoning,
@@ -231,7 +232,26 @@ class TestToolSpecAndUsage(unittest.TestCase):
 
     def test_usage_defaults(self):
         u = Usage()
-        self.assertEqual((u.input_tokens, u.output_tokens), (0, 0))
+        self.assertEqual((u.input_tokens, u.output_tokens, u.cached_tokens), (0, 0, 0))
+
+    def test_cache_hit_pct_is_a_percentage_of_input(self):
+        """prompt_tokens includes cached tokens, so the denominator is input_tokens."""
+        u = Usage(input_tokens=100, cached_tokens=90)
+        self.assertEqual(u.cache_hit_pct, 90.0)
+
+    def test_cache_hit_pct_partial_and_rounded(self):
+        u = Usage(input_tokens=300, cached_tokens=100)
+        self.assertEqual(u.cache_hit_pct, 33.3)
+
+    def test_cache_hit_pct_none_without_input(self):
+        """No input billed -> no denominator -> None, not zero."""
+        self.assertIsNone(Usage().cache_hit_pct)
+        self.assertIsNone(Usage(cached_tokens=50).cache_hit_pct)
+
+    def test_cache_hit_pct_helper_matches_property(self):
+        self.assertEqual(cache_hit_pct(90, 100), Usage(100, 0, 90).cache_hit_pct)
+        self.assertIsNone(cache_hit_pct(0, 0))
+        self.assertIsNone(cache_hit_pct(10, 0))
 
 
 class TestDisplayArgs(unittest.TestCase):

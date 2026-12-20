@@ -33,7 +33,8 @@ on every run line):
   {"type": "pong"|"error", ...}                control lines, no run_id;
       error carries {"error": {"code", "message"}, "message": ...}
   notify with kind "ask" carries {"kind": "ask"|"confirm", "ask_id", ...}
-  notify with kind "usage" carries {"input", "output", "rounds"}
+  notify with kind "usage" carries
+  {"input", "output", "rounds", "cached", "cache_hit_pct"}
 
 Capabilities: ``ready`` lists the named features this build supports
 (see ``CAPABILITIES``).  ``protocol_version`` alone is a single integer

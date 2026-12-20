@@ -102,6 +102,25 @@ class TestTuiRender(unittest.TestCase):
         self.assertIn("▓", out)  # context mini progress bar
         self.assertIn("░", out)
 
+    def test_status_bar_shows_cache_hit(self):
+        """The usage snapshot's hit percentage rides in the Ctx bracket."""
+        tui, buf = make_tui()
+        tui._on_notify(
+            "usage",
+            {"input": 1000, "output": 10, "rounds": 2, "cached": 999, "cache_hit_pct": 99.9},
+        )
+        tui.console.width = 120
+        tui.console.print(tui._status_bar())
+        out = buf.getvalue()
+        self.assertIn("Hit:99.9%", out)
+        self.assertIn("Ctx:", out)
+        self.assertIn("%/80%", out)
+
+        tui2, buf2 = make_tui()
+        tui2.console.width = 120
+        tui2.console.print(tui2._status_bar())
+        self.assertNotIn("Hit:", buf2.getvalue())
+
     def test_status_bar_pinned_on_top(self):
         """The status bar must come BEFORE the conversation panel so a
         tall panel can't push it off the bottom of the terminal."""

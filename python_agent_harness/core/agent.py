@@ -43,7 +43,7 @@ from ..llm.client import LLMClient
 from ..session import config
 from ..tools.base import PendingToolResult, Registry
 from .context_manager import ContextManager
-from .models import Message, ToolCall, display_args, ensure_unique_tool_call_ids
+from .models import Message, ToolCall, cache_hit_pct, display_args, ensure_unique_tool_call_ids
 from .token_estimator import context_window_for, estimate_payload_tokens
 from .tool_runner import (
     NIL_RESULT_PLACEHOLDER,  # noqa: F401  (re-exported for backward compat)
@@ -692,11 +692,14 @@ class AgentLoop:
             with totals.setdefault("_lock", threading.Lock()):
                 totals["input"] = totals.get("input", 0) + usage.input_tokens
                 totals["output"] = totals.get("output", 0) + usage.output_tokens
+                totals["cached"] = totals.get("cached", 0) + usage.cached_tokens
                 totals["rounds"] = totals.get("rounds", 0) + 1
                 snapshot = {
                     "input": totals["input"],
                     "output": totals["output"],
                     "rounds": totals["rounds"],
+                    "cached": totals["cached"],
+                    "cache_hit_pct": cache_hit_pct(totals["cached"], totals["input"]),
                 }
             # Publish the running total so a host can meter DURING the
             # run instead of only billing the terminal result line.

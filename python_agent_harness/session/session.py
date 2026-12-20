@@ -254,7 +254,13 @@ class Session:
         # Controller.submit at the start of each run; the JSONL driver
         # reads it for the result line.  ``_lock`` serializes updates
         # from concurrent sub-agent loops.
-        self.usage_totals: dict = {"input": 0, "output": 0, "rounds": 0, "_lock": threading.Lock()}
+        self.usage_totals: dict = {
+            "input": 0,
+            "output": 0,
+            "cached": 0,
+            "rounds": 0,
+            "_lock": threading.Lock(),
+        }
         self._skill_dirs: list[str] = self._find_skill_dirs()
         self._skill_index_cache: tuple[tuple[str, ...], dict[str, tuple[str, str]]] | None = None
 

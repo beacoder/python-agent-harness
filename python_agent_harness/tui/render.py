@@ -297,6 +297,7 @@ class RenderMixin:
         _data_event: threading.Event
         _history_cache: list[Any] | None
         _history_dirty: bool
+        usage: dict | None
         _round_times: list[float]
         _run_start: float | None
         _expanded_tools: set[str]
@@ -1251,6 +1252,13 @@ class RenderMixin:
             filled = round(ratio * 10)
             bar = "▓" * filled + "░" * (10 - filled)
             ctx = f" [Ctx:{bar} {pct}%/{trigger}%]"
+            # Hit: gauge rides in the same bracket; shown only when input
+            # was billed (:g drops the trailing ".0").
+            with self.lock:
+                usage = self.usage
+            hit = usage.get("cache_hit_pct") if isinstance(usage, dict) else None
+            if hit is not None:
+                ctx = f"{ctx[:-1]}, Hit:{hit:g}%]"
         # Budget the prefix so it cannot wrap by itself: the status takes
         # at least _MIN_STATUS_CELLS of line 1, and the bar is at most two
         # lines.  On a narrow terminal drop the context gauge first, then
