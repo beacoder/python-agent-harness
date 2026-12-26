@@ -909,9 +909,10 @@ class TestToolInstructions(unittest.TestCase):
         self.assertIn("{{SKILLS}}", Skill().instructions)
 
     def test_agent_tool_instructions_has_delegation_guidance(self):
-        """The Agent tool's instructions should contain the mandatory
-        delegation scenarios text."""
-        self.assertIn("MANDATORY delegation", AgentTool().instructions)
+        """The Agent tool's instructions should contain the delegation
+        guidance (when to use / when not to use the Agent tool)."""
+        self.assertIn("When to use `Agent`", AgentTool().instructions)
+        self.assertIn("When NOT to use `Agent`", AgentTool().instructions)
 
     def test_bash_tool_instructions_has_git_guidance(self):
         """The Bash tool's instructions should contain the Git and
